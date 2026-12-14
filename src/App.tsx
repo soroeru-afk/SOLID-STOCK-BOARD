@@ -45,6 +45,7 @@ import {
   serializeFileContent,
 } from './lib/markdown';
 import { getDict } from './lib/i18n';
+import { kvGet, kvSet, STORAGE_KEYS } from './lib/kvStore';
 import { getMarkLabel, VALID_MARK_IDS } from './lib/marks';
 import {
   analyzeBackupDiff,
@@ -58,6 +59,7 @@ import { ItemListPane } from './components/ItemListPane';
 import { EditorPane, EditorPaneHandle } from './components/EditorPane';
 import { ControlPanel } from './components/ControlPanel';
 import { BackupCompareModal } from './components/BackupCompareModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 const STATUS_RANK: Record<ItemStatus, number> = {
   作業中: 0,
@@ -65,12 +67,12 @@ const STATUS_RANK: Record<ItemStatus, number> = {
   完了: 2,
 };
 
-const SETTINGS_STORAGE_KEY = 'monoframe-editor-settings-v1';
-const PANE_WIDTHS_STORAGE_KEY = 'monoframe-pane-widths-v1';
-const MANUAL_ORDER_STORAGE_KEY = 'solid-stock-manual-order-v1';
-const CATEGORY_ORDER_STORAGE_KEY = 'solid-stock-category-order-v1';
-const ITEM_MARKS_STORAGE_KEY = 'solid-stock-item-marks-v1';
-const VISUAL_MARKS_STORAGE_KEY = 'solid-stock-visual-marks-v1';
+const SETTINGS_STORAGE_KEY = STORAGE_KEYS.EDITOR_SETTINGS;
+const PANE_WIDTHS_STORAGE_KEY = STORAGE_KEYS.PANE_WIDTHS;
+const MANUAL_ORDER_STORAGE_KEY = STORAGE_KEYS.MANUAL_ORDER;
+const CATEGORY_ORDER_STORAGE_KEY = STORAGE_KEYS.CATEGORY_ORDER;
+const ITEM_MARKS_STORAGE_KEY = STORAGE_KEYS.ITEM_MARKS;
+const VISUAL_MARKS_STORAGE_KEY = STORAGE_KEYS.VISUAL_MARKS;
 
 const DEFAULT_SETTINGS: EditorSettings = {
   theme: 'black',
@@ -109,7 +111,7 @@ const THEME_META: Record<
 
 function loadInitialSettings(): EditorSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw = kvGet(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
     if (parsed.theme === 'white') parsed.theme = 'mono';
@@ -121,7 +123,7 @@ function loadInitialSettings(): EditorSettings {
 
 function loadInitialWidths(): PaneWidths {
   try {
-    const raw = localStorage.getItem(PANE_WIDTHS_STORAGE_KEY);
+    const raw = kvGet(PANE_WIDTHS_STORAGE_KEY);
     if (!raw) return DEFAULT_WIDTHS;
     return { ...DEFAULT_WIDTHS, ...JSON.parse(raw) };
   } catch {
@@ -151,7 +153,7 @@ export default function App() {
   const [checkedCategories, setCheckedCategories] = useState<string[]>([]);
   const [categoryOrderMap, setCategoryOrderMap] = useState<Record<string, string[]>>(() => {
     try {
-      const raw = localStorage.getItem(CATEGORY_ORDER_STORAGE_KEY);
+      const raw = kvGet(CATEGORY_ORDER_STORAGE_KEY);
       return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
     } catch {
       return {};
@@ -159,7 +161,7 @@ export default function App() {
   });
   const [manualOrderMap, setManualOrderMap] = useState<Record<string, string[]>>(() => {
     try {
-      const raw = localStorage.getItem(MANUAL_ORDER_STORAGE_KEY);
+      const raw = kvGet(MANUAL_ORDER_STORAGE_KEY);
       return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
     } catch {
       return {};
@@ -167,7 +169,7 @@ export default function App() {
   });
   const [itemMarksMap, setItemMarksMap] = useState<Record<string, MarkId>>(() => {
     try {
-      const raw = localStorage.getItem(ITEM_MARKS_STORAGE_KEY);
+      const raw = kvGet(ITEM_MARKS_STORAGE_KEY);
       if (!raw) return {};
       const parsed = JSON.parse(raw) as Record<string, string>;
       const valid: Record<string, MarkId> = {};
@@ -185,7 +187,7 @@ export default function App() {
     Record<string, VisualTextMark[]>
   >(() => {
     try {
-      const raw = localStorage.getItem(VISUAL_MARKS_STORAGE_KEY);
+      const raw = kvGet(VISUAL_MARKS_STORAGE_KEY);
       if (!raw) return {};
       const parsed = JSON.parse(raw) as Record<string, VisualTextMark[]>;
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -259,11 +261,7 @@ export default function App() {
   const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(SETTINGS_STORAGE_KEY, JSON.stringify(next));
       if (patch.theme) {
         setPanelStatusMsg(`THEME CHANGED: ${patch.theme.toUpperCase()}`);
       } else if (patch.whiteboardMode !== undefined) {
@@ -299,14 +297,7 @@ export default function App() {
         }
         setPaneWidths((prev) => {
           const updated = { ...prev, [pane]: nextVal };
-          try {
-            localStorage.setItem(
-              PANE_WIDTHS_STORAGE_KEY,
-              JSON.stringify(updated)
-            );
-          } catch {
-            // Ignore
-          }
+          kvSet(PANE_WIDTHS_STORAGE_KEY, JSON.stringify(updated));
           return updated;
         });
       };
@@ -497,7 +488,7 @@ export default function App() {
 
     try {
       const handle = await window.showDirectoryPicker({
-        id: 'monoframe-workspace',
+        id: 'solid-stock-board-workspace',
         mode: 'readwrite',
       });
       const ok = await verifyFsaPermission(handle, true);
@@ -588,11 +579,7 @@ export default function App() {
       const key = getCategoryOrderKey();
       setCategoryOrderMap((prev) => {
         const next = { ...prev, [key]: orderedNames };
-        try {
-          localStorage.setItem(CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore
-        }
+        kvSet(CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
     },
@@ -749,11 +736,7 @@ export default function App() {
       if (!prev[oldOrderKey]) return prev;
       const next = { ...prev, [newOrderKey]: prev[oldOrderKey] };
       delete next[oldOrderKey];
-      try {
-        localStorage.setItem(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -771,11 +754,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -791,11 +770,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -842,11 +817,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -864,11 +835,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -886,11 +853,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -971,11 +934,7 @@ export default function App() {
       const key = getOrderKey(categoryName);
       setManualOrderMap((prev) => {
         const next = { ...prev, [key]: orderedFileNames };
-        try {
-          localStorage.setItem(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore storage quota errors
-        }
+        kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
     },
@@ -1004,11 +963,7 @@ export default function App() {
         } else {
           delete next[key];
         }
-        try {
-          localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore storage quota errors
-        }
+        kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
       setPanelStatusMsg(
@@ -1033,11 +988,7 @@ export default function App() {
             delete next[key];
           }
         }
-        try {
-          localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore storage quota errors
-        }
+        kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
       setPanelStatusMsg(
@@ -1065,11 +1016,7 @@ export default function App() {
         } else {
           delete next[key];
         }
-        try {
-          localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore storage quota errors
-        }
+        kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
     },
@@ -1112,11 +1059,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -1131,11 +1074,7 @@ export default function App() {
         }
       }
       if (!changed) return prev;
-      try {
-        localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
@@ -1173,11 +1112,7 @@ export default function App() {
         if (!prev[oldKey]) return prev;
         const next = { ...prev, [newKey]: prev[oldKey] };
         delete next[oldKey];
-        try {
-          localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore
-        }
+        kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
     }
@@ -1559,11 +1494,7 @@ export default function App() {
             }
           }
           if (!changed) return prev;
-          try {
-            localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // Ignore
-          }
+          kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
           return next;
         });
       }
@@ -1921,7 +1852,7 @@ export default function App() {
           {/* Zone 1: Brand Mark + Borderless Wordmark + Subtitle */}
           <div className="flex min-w-0 items-center gap-2.5 shrink-0">
             <img
-              src="/assets/aistudio/2026y12m14d_201639038_8354e724.png"
+              src="./brand-mark.png"
               alt="SOLID STOCK BOARD"
               className={`h-8 w-8 shrink-0 object-contain ${
                 settings.theme === 'black'
@@ -2109,6 +2040,8 @@ export default function App() {
             <Plus className="h-3 w-3" />
             <span>{dict.newItem}</span>
           </button>
+
+          <PWAInstallButton lang={settings.lang} />
 
           <a
             href={window.location.href}

@@ -52,10 +52,25 @@ declare global {
   }
 }
 
-const HANDLE_DB_NAME = 'monoframe-fsa-handles';
+const HANDLE_DB_NAME = 'solid-stock-board-fsa-handles';
+const LEGACY_HANDLE_DB_NAME = 'monoframe-fsa-handles';
 const HANDLE_STORE = 'handles';
-const VIRTUAL_DB_NAME = 'monoframe-virtual-workspace';
+const VIRTUAL_DB_NAME = 'solid-stock-board-virtual-workspace';
+const LEGACY_VIRTUAL_DB_NAME = 'monoframe-virtual-workspace';
 const VIRTUAL_DB_VERSION = 1;
+
+async function hasExistingIdb(dbName: string): Promise<boolean> {
+  try {
+    if (typeof indexedDB === 'undefined') return false;
+    if (typeof indexedDB.databases === 'function') {
+      const list = await indexedDB.databases();
+      return list.some((info) => info.name === dbName);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function openIdb(
   name: string,
@@ -105,7 +120,27 @@ export async function loadLastDirectoryHandle(): Promise<FsaDirectoryHandle | nu
       req.onerror = () => res(null);
     });
     db.close();
-    return result;
+    if (result) return result;
+
+    if (await hasExistingIdb(LEGACY_HANDLE_DB_NAME)) {
+      const legacyDb = await openIdb(LEGACY_HANDLE_DB_NAME, 1, (d) => {
+        if (!d.objectStoreNames.contains(HANDLE_STORE)) {
+          d.createObjectStore(HANDLE_STORE);
+        }
+      });
+      const ltx = legacyDb.transaction(HANDLE_STORE, 'readonly');
+      const lreq = ltx.objectStore(HANDLE_STORE).get('lastRoot');
+      const legacyResult = await new Promise<FsaDirectoryHandle | null>((res) => {
+        lreq.onsuccess = () => res((lreq.result as FsaDirectoryHandle) ?? null);
+        lreq.onerror = () => res(null);
+      });
+      legacyDb.close();
+      if (legacyResult) {
+        await saveLastDirectoryHandle(legacyResult);
+        return legacyResult;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -550,6 +585,57 @@ function openVirtualDb(): Promise<IDBDatabase> {
   });
 }
 
+async function migrateLegacyVirtualDbIfPresent(db: IDBDatabase): Promise<boolean> {
+  try {
+    if (!(await hasExistingIdb(LEGACY_VIRTUAL_DB_NAME))) return false;
+    const legacyDb = await openIdb(LEGACY_VIRTUAL_DB_NAME, VIRTUAL_DB_VERSION, (d) => {
+      if (!d.objectStoreNames.contains('categories')) {
+        d.createObjectStore('categories', { keyPath: 'name' });
+      }
+      if (!d.objectStoreNames.contains('files')) {
+        const fileStore = d.createObjectStore('files', { keyPath: 'key' });
+        fileStore.createIndex('categoryName', 'categoryName', { unique: false });
+      }
+      if (!d.objectStoreNames.contains('assets')) {
+        const assetStore = d.createObjectStore('assets', { keyPath: 'key' });
+        assetStore.createIndex('categoryName', 'categoryName', { unique: false });
+      }
+    });
+
+    const readTx = legacyDb.transaction(['categories', 'files', 'assets'], 'readonly');
+    const readAll = <T,>(storeName: string) =>
+      new Promise<T[]>((res) => {
+        const req = readTx.objectStore(storeName).getAll();
+        req.onsuccess = () => res((req.result as T[]) || []);
+        req.onerror = () => res([]);
+      });
+
+    const [cats, files, assets] = await Promise.all([
+      readAll<Record<string, unknown>>('categories'),
+      readAll<VirtualFileRecord>('files'),
+      readAll<VirtualAssetRecord>('assets'),
+    ]);
+    legacyDb.close();
+
+    if (cats.length === 0 && files.length === 0 && assets.length === 0) {
+      return false;
+    }
+
+    const writeTx = db.transaction(['categories', 'files', 'assets'], 'readwrite');
+    for (const c of cats) writeTx.objectStore('categories').put(c);
+    for (const f of files) writeTx.objectStore('files').put(f);
+    for (const a of assets) writeTx.objectStore('assets').put(a);
+
+    await new Promise<void>((res, rej) => {
+      writeTx.oncomplete = () => res();
+      writeTx.onerror = () => rej(writeTx.error);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function seedVirtualDbIfEmpty(db: IDBDatabase): Promise<void> {
   const count = await new Promise<number>((resolve) => {
     const tx = db.transaction('categories', 'readonly');
@@ -558,6 +644,8 @@ async function seedVirtualDbIfEmpty(db: IDBDatabase): Promise<void> {
     req.onerror = () => resolve(0);
   });
   if (count > 0) return;
+
+  if (await migrateLegacyVirtualDbIfPresent(db)) return;
 
   const now = Date.now();
   const initialCategories = [

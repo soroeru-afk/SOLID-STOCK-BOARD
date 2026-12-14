@@ -27,10 +27,11 @@ import {
   WorkspaceItem,
 } from '../types/workspace';
 import { UiDictionary } from '../lib/i18n';
+import { kvGet, kvSet, STORAGE_KEYS } from '../lib/kvStore';
 import { getMarkLabel, MarkIcon, resolveMarkStyle } from '../lib/marks';
 
 const CATEGORY_DRAG_MIME = 'application/x-solid-category';
-const CATEGORY_VIEW_STORAGE_KEY = 'solid-stock-cat-view-v1';
+const CATEGORY_VIEW_STORAGE_KEY = STORAGE_KEYS.CATEGORY_VIEW;
 type CategoryViewMode = 'list' | 'tree' | 'pulldown';
 
 interface CategoryPaneProps {
@@ -108,7 +109,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   const [selectMode, setSelectMode] = useState(false);
   const [catViewMode, setCatViewMode] = useState<CategoryViewMode>(() => {
     try {
-      const saved = localStorage.getItem(CATEGORY_VIEW_STORAGE_KEY);
+      const saved = kvGet(CATEGORY_VIEW_STORAGE_KEY);
       return saved === 'tree' || saved === 'pulldown' ? saved : 'list';
     } catch {
       return 'list';
@@ -155,11 +156,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     setConfirmDelete(null);
     setConfirmBatchDelete(false);
     setEditingName(null);
-    try {
-      localStorage.setItem(CATEGORY_VIEW_STORAGE_KEY, mode);
-    } catch {
-      // Ignore
-    }
+    kvSet(CATEGORY_VIEW_STORAGE_KEY, mode);
     if (mode === 'pulldown' && selectMode) {
       setSelectMode(false);
       onClearCheckedCategories();

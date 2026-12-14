@@ -12,6 +12,7 @@ import {
 import { EditorSettings, MarkId } from '../types/workspace';
 import { TEXT_DIVIDERS } from '../lib/textTools';
 import { UiDictionary } from '../lib/i18n';
+import { kvGet, kvSet, STORAGE_KEYS } from '../lib/kvStore';
 import {
   getMarkLabel,
   MARK_DEFINITIONS,
@@ -50,12 +51,12 @@ const DEFAULT_COLLAPSED: Record<PanelSectionId, boolean> = {
   settings: true,
 };
 
-const PANEL_ORDER_STORAGE_KEY = 'monoframe-panel-order-v1';
-const PANEL_COLLAPSED_STORAGE_KEY = 'monoframe-panel-collapsed-v1';
+const PANEL_ORDER_STORAGE_KEY = STORAGE_KEYS.PANEL_ORDER;
+const PANEL_COLLAPSED_STORAGE_KEY = STORAGE_KEYS.PANEL_COLLAPSED;
 
 function loadSectionOrder(): PanelSectionId[] {
   try {
-    const raw = localStorage.getItem(PANEL_ORDER_STORAGE_KEY);
+    const raw = kvGet(PANEL_ORDER_STORAGE_KEY);
     if (!raw) return DEFAULT_SECTION_ORDER;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -78,7 +79,7 @@ function loadSectionOrder(): PanelSectionId[] {
 
 function loadCollapsedSections(): Record<PanelSectionId, boolean> {
   try {
-    const raw = localStorage.getItem(PANEL_COLLAPSED_STORAGE_KEY);
+    const raw = kvGet(PANEL_COLLAPSED_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_COLLAPSED };
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -175,11 +176,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const toggleSectionCollapse = (id: PanelSectionId) => {
     setCollapsedMap((prev) => {
       const next = { ...prev, [id]: !prev[id] };
-      try {
-        localStorage.setItem(PANEL_COLLAPSED_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(PANEL_COLLAPSED_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
   };
@@ -199,11 +196,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       if (fromIdx === -1 || toIdx === -1) return prev;
       next.splice(fromIdx, 1);
       next.splice(toIdx, 0, draggingId);
-      try {
-        localStorage.setItem(PANEL_ORDER_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore
-      }
+      kvSet(PANEL_ORDER_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
 
