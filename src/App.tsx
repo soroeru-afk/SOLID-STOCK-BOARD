@@ -60,6 +60,12 @@ import { EditorPane, EditorPaneHandle } from './components/EditorPane';
 import { ControlPanel } from './components/ControlPanel';
 import { BackupCompareModal } from './components/BackupCompareModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import {
+  InitialWorkspaceData,
+  loadLastSelectionForRoot,
+  pickInitialItemId,
+  saveLastSelectionForRoot,
+} from './lib/workspaceBootstrap';
 
 const STATUS_RANK: Record<ItemStatus, number> = {
   作業中: 0,
@@ -131,16 +137,32 @@ function loadInitialWidths(): PaneWidths {
   }
 }
 
-export default function App() {
-  const [backend, setBackend] = useState<WorkspaceBackend | null>(null);
-  const [categories, setCategories] = useState<CategoryEntry[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [items, setItems] = useState<WorkspaceItem[]>([]);
+interface AppProps {
+  initialWorkspace?: InitialWorkspaceData;
+}
+
+export default function App({ initialWorkspace }: AppProps) {
+  const [backend, setBackend] = useState<WorkspaceBackend | null>(
+    () => initialWorkspace?.backend ?? null
+  );
+  const [categories, setCategories] = useState<CategoryEntry[]>(
+    () => initialWorkspace?.categories ?? []
+  );
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(
+    () => initialWorkspace?.selectedCategory ?? null
+  );
+  const [items, setItems] = useState<WorkspaceItem[]>(
+    () => initialWorkspace?.items ?? []
+  );
   const [itemsByCategory, setItemsByCategory] = useState<
     Record<string, WorkspaceItem[]>
-  >({});
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
-  const [categoryMedia, setCategoryMedia] = useState<MediaAsset[]>([]);
+  >(() => initialWorkspace?.itemsByCategory ?? {});
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(
+    () => initialWorkspace?.selectedItemId ?? null
+  );
+  const [categoryMedia, setCategoryMedia] = useState<MediaAsset[]>(
+    () => initialWorkspace?.categoryMedia ?? []
+  );
 
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
@@ -381,11 +403,11 @@ export default function App() {
 
       const catKey = `${activeBackend.rootName}::categories`;
       const savedOrder = categoryOrderMap[catKey] ?? [];
-      let fallbackFirst = cats[0]?.name ?? null;
-      if (savedOrder.length > 0 && cats.length > 0) {
+      const sortedCats = (() => {
+        if (savedOrder.length === 0 || cats.length === 0) return cats;
         const rankMap = new Map<string, number>();
         savedOrder.forEach((name, idx) => rankMap.set(name, idx));
-        const sorted = [...cats].sort((a, b) => {
+        return [...cats].sort((a, b) => {
           const ra = rankMap.get(a.name);
           const rb = rankMap.get(b.name);
           if (ra !== undefined && rb !== undefined) return ra - rb;
@@ -393,13 +415,24 @@ export default function App() {
           if (rb !== undefined) return 1;
           return a.name.localeCompare(b.name, 'ja');
         });
-        fallbackFirst = sorted[0]?.name ?? null;
-      }
+      })();
 
-      const nextCat =
-        preferredCategory && cats.some((c) => c.name === preferredCategory)
-          ? preferredCategory
-          : fallbackFirst;
+      const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
+      let nextCat: string | null = null;
+      if (preferredCategory && cats.some((c) => c.name === preferredCategory)) {
+        nextCat = preferredCategory;
+      } else if (
+        savedSelection?.categoryName &&
+        cats.some((c) => c.name === savedSelection.categoryName) &&
+        (nextByCategory[savedSelection.categoryName]?.length ?? 0) > 0
+      ) {
+        nextCat = savedSelection.categoryName;
+      } else {
+        const firstNonEmpty = sortedCats.find(
+          (c) => (nextByCategory[c.name]?.length ?? 0) > 0
+        );
+        nextCat = firstNonEmpty?.name ?? sortedCats[0]?.name ?? null;
+      }
       setSelectedCategory(nextCat);
 
       if (nextCat) {
@@ -412,7 +445,16 @@ export default function App() {
         );
         setSelectedItemId((prev) => {
           if (prev && loadedItems.some((it) => it.id === prev)) return prev;
-          return loadedItems[0]?.id ?? null;
+          const preferredId =
+            savedSelection?.categoryName === nextCat
+              ? savedSelection.itemId
+              : null;
+          return pickInitialItemId(
+            loadedItems,
+            activeBackend.rootName,
+            nextCat,
+            preferredId
+          );
         });
       } else {
         setItems([]);
@@ -462,6 +504,7 @@ export default function App() {
   }, [backend]);
 
   useEffect(() => {
+    if (initialWorkspace) return;
     let mounted = true;
     (async () => {
       const lastHandle = await loadLastDirectoryHandle();
@@ -482,7 +525,12 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [refreshWorkspace]);
+  }, [initialWorkspace, refreshWorkspace]);
+
+  useEffect(() => {
+    if (!backend || !selectedCategory || !selectedItemId) return;
+    saveLastSelectionForRoot(backend.rootName, selectedCategory, selectedItemId);
+  }, [backend, selectedCategory, selectedItemId]);
 
   const handleOpenLocalFolder = async () => {
     await flushPendingSave();
@@ -2211,6 +2259,7 @@ export default function App() {
           onOverwriteSave={handleOverwriteSave}
           onSaveAs={handleSaveAs}
           hasCategory={categories.length > 0}
+          isLoadingWorkspace={!backend}
           canUndo={canUndo}
           canRedo={canRedo}
           onHistoryChange={handleHistoryChange}

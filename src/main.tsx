@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { initKvStore } from './lib/kvStore.ts';
+import { preloadInitialWorkspace } from './lib/workspaceBootstrap.ts';
 import { initPwaInitialWindowSize } from './pwaWindowResize.ts';
 import './index.css';
 
@@ -27,13 +28,19 @@ function registerServiceWorker() {
 
 async function bootstrap() {
   initPwaInitialWindowSize('solid-stock-board:pwa-initial-sized-v1');
-  // Preload SolidStockBoardDB (IndexedDB) into sync memory cache & migrate localStorage before React mounts
+  // Preload SolidStockBoardDB (IndexedDB) and initial workspace before React mounts
   await initKvStore();
   registerServiceWorker();
+  let initialWorkspace;
+  try {
+    initialWorkspace = await preloadInitialWorkspace();
+  } catch {
+    initialWorkspace = undefined;
+  }
 
   createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
-      <App />
+      <App initialWorkspace={initialWorkspace} />
     </ErrorBoundary>
   );
 }

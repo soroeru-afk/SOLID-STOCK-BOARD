@@ -121,6 +121,7 @@ interface EditorPaneProps {
   onOverwriteSave: () => Promise<void>;
   onSaveAs: () => Promise<void>;
   hasCategory: boolean;
+  isLoadingWorkspace?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   onHistoryChange: (canUndo: boolean, canRedo: boolean) => void;
@@ -154,6 +155,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       onOverwriteSave,
       onSaveAs,
       hasCategory,
+      isLoadingWorkspace = false,
       canUndo,
       canRedo,
       onHistoryChange,
@@ -506,34 +508,36 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             </div>
           )}
           <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
-            <div className="max-w-md border border-[var(--border-strong)] bg-[var(--bg-panel)] p-8">
-              <h2 className="mb-2 text-base font-semibold text-[var(--text-primary)]">
-                {dict.emptyTitle}
-              </h2>
-              <p className="mb-6 text-xs leading-relaxed text-[var(--text-secondary)]">
-                {dict.emptyDesc}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={onOpenFolder}
-                  className="flex items-center gap-2 border border-[var(--border-main)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap"
-                >
-                  <FolderOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  {dict.openFolder}
-                </button>
-                {hasCategory && (
+            {!isLoadingWorkspace && (
+              <div className="max-w-md border border-[var(--border-strong)] bg-[var(--bg-panel)] p-8">
+                <h2 className="mb-2 text-base font-semibold text-[var(--text-primary)]">
+                  {dict.emptyTitle}
+                </h2>
+                <p className="mb-6 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {dict.emptyDesc}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
-                    onClick={onCreateNewItem}
-                    className="flex items-center gap-2 bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] whitespace-nowrap"
+                    onClick={onOpenFolder}
+                    className="flex items-center gap-2 border border-[var(--border-main)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    {dict.createNewIdea}
+                    <FolderOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    {dict.openFolder}
                   </button>
-                )}
+                  {hasCategory && (
+                    <button
+                      type="button"
+                      onClick={onCreateNewItem}
+                      className="flex items-center gap-2 bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {dict.createNewIdea}
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Bottom Action Bar even in empty state for OPEN */}
