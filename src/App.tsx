@@ -1,0 +1,2545 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  FolderOpen,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Search,
+  X,
+} from 'lucide-react';
+import {
+  AppTheme,
+  CategoryEntry,
+  EditorFontFamily,
+  EditorSettings,
+  EditorViewMode,
+  ItemStatus,
+  MarkId,
+  MediaAsset,
+  MoveDirection,
+  SortOption,
+  SupportedExtension,
+  VisualTextMark,
+  WorkspaceBackend,
+  WorkspaceItem,
+} from './types/workspace';
+import {
+  createFsaBackend,
+  createVirtualBackend,
+  loadLastDirectoryHandle,
+  saveLastDirectoryHandle,
+  verifyFsaPermission,
+} from './lib/workspaceFs';
+import {
+  buildSaveAsFileName,
+  extractPreviewText,
+  getExtension,
+  isSupportedTextFile,
+  parseFileContent,
+  readTextFileSmart,
+  sanitizeFileName,
+  serializeFileContent,
+} from './lib/markdown';
+import { getDict } from './lib/i18n';
+import { getMarkLabel, VALID_MARK_IDS } from './lib/marks';
+import {
+  analyzeBackupDiff,
+  applyBackupImport,
+  BackupDiffReport,
+  exportWorkspaceBackup,
+  parseWorkspaceBackup,
+} from './lib/backup';
+import { CategoryPane } from './components/CategoryPane';
+import { ItemListPane } from './components/ItemListPane';
+import { EditorPane, EditorPaneHandle } from './components/EditorPane';
+import { ControlPanel } from './components/ControlPanel';
+import { BackupCompareModal } from './components/BackupCompareModal';
+
+const STATUS_RANK: Record<ItemStatus, number> = {
+  作業中: 0,
+  未着手: 1,
+  完了: 2,
+};
+
+const SETTINGS_STORAGE_KEY = 'monoframe-editor-settings-v1';
+const PANE_WIDTHS_STORAGE_KEY = 'monoframe-pane-widths-v1';
+const MANUAL_ORDER_STORAGE_KEY = 'solid-stock-manual-order-v1';
+const CATEGORY_ORDER_STORAGE_KEY = 'solid-stock-category-order-v1';
+const ITEM_MARKS_STORAGE_KEY = 'solid-stock-item-marks-v1';
+const VISUAL_MARKS_STORAGE_KEY = 'solid-stock-visual-marks-v1';
+
+const DEFAULT_SETTINGS: EditorSettings = {
+  theme: 'black',
+  lang: 'ja',
+  whiteboardMode: true,
+  fontSize: 15,
+  fontWeight: 400,
+  lineHeight: 1.7,
+  fontFamily: 'mono',
+  writingDirection: 'horizontal',
+  showControlPanel: true,
+  markColors: {},
+  markMono: {},
+};
+
+interface PaneWidths {
+  left: number;
+  center: number;
+  panel: number;
+}
+
+const DEFAULT_WIDTHS: PaneWidths = {
+  left: 220,
+  center: 300,
+  panel: 290,
+};
+
+const THEME_META: Record<
+  AppTheme,
+  { label: string; swatch: string; next: AppTheme }
+> = {
+  black: { label: 'BLACK', swatch: '#0F1216', next: 'gray' },
+  gray: { label: 'GRAY', swatch: '#D5D8DC', next: 'mono' },
+  mono: { label: 'MONO', swatch: '#FFFFFF', next: 'black' },
+};
+
+function loadInitialSettings(): EditorSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw);
+    if (parsed.theme === 'white') parsed.theme = 'mono';
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function loadInitialWidths(): PaneWidths {
+  try {
+    const raw = localStorage.getItem(PANE_WIDTHS_STORAGE_KEY);
+    if (!raw) return DEFAULT_WIDTHS;
+    return { ...DEFAULT_WIDTHS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_WIDTHS;
+  }
+}
+
+export default function App() {
+  const [backend, setBackend] = useState<WorkspaceBackend | null>(null);
+  const [categories, setCategories] = useState<CategoryEntry[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [items, setItems] = useState<WorkspaceItem[]>([]);
+  const [itemsByCategory, setItemsByCategory] = useState<
+    Record<string, WorkspaceItem[]>
+  >({});
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [categoryMedia, setCategoryMedia] = useState<MediaAsset[]>([]);
+
+  const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
+  const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
+  const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<ItemStatus | 'すべて'>('すべて');
+  const [sortOption, setSortOption] = useState<SortOption>('manual');
+  const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
+  const [checkedCategories, setCheckedCategories] = useState<string[]>([]);
+  const [categoryOrderMap, setCategoryOrderMap] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem(CATEGORY_ORDER_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [manualOrderMap, setManualOrderMap] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem(MANUAL_ORDER_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [itemMarksMap, setItemMarksMap] = useState<Record<string, MarkId>>(() => {
+    try {
+      const raw = localStorage.getItem(ITEM_MARKS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      const valid: Record<string, MarkId> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (VALID_MARK_IDS.has(v as MarkId)) {
+          valid[k] = v as MarkId;
+        }
+      }
+      return valid;
+    } catch {
+      return {};
+    }
+  });
+  const [visualMarksMap, setVisualMarksMap] = useState<
+    Record<string, VisualTextMark[]>
+  >(() => {
+    try {
+      const raw = localStorage.getItem(VISUAL_MARKS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, VisualTextMark[]>;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed
+        : {};
+    } catch {
+      return {};
+    }
+  });
+  const [viewMode, setViewMode] = useState<EditorViewMode>('edit');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [panelStatusMsg, setPanelStatusMsg] = useState('READY');
+
+  const [fsaNotice, setFsaNotice] = useState<{
+    type: 'iframe' | 'unsupported' | 'error';
+    message: string;
+  } | null>(null);
+
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newExt, setNewExt] = useState<SupportedExtension>('md');
+  const [newTargetCategory, setNewTargetCategory] = useState<string>('');
+
+  const [showSaveAsModal, setShowSaveAsModal] = useState(false);
+  const [saveAsExt, setSaveAsExt] = useState<SupportedExtension>('txt');
+  const [saveAsTimestamp, setSaveAsTimestamp] = useState(true);
+  const [saveAsFileName, setSaveAsFileName] = useState('');
+
+  const [backupBusy, setBackupBusy] = useState<'idle' | 'exporting' | 'comparing'>('idle');
+  const [backupDiffReport, setBackupDiffReport] = useState<BackupDiffReport | null>(null);
+  const [backupImporting, setBackupImporting] = useState(false);
+
+  const editorRef = useRef<EditorPaneHandle | null>(null);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  const openStandaloneInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const dirtyItemRef = useRef<{
+    item: WorkspaceItem;
+    previousFileName: string;
+  } | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const lastCheckedIdRef = useRef<string | null>(null);
+  const lastCheckedCategoryRef = useRef<string | null>(null);
+
+  const dict = useMemo(() => getDict(settings.lang), [settings.lang]);
+
+  const orderedCategories = useMemo(() => {
+    const key = `${backend?.rootName ?? 'default'}::categories`;
+    const saved = categoryOrderMap[key] ?? [];
+    if (saved.length === 0) return categories;
+    const rankMap = new Map<string, number>();
+    saved.forEach((name, idx) => rankMap.set(name, idx));
+    return [...categories].sort((a, b) => {
+      const ra = rankMap.get(a.name);
+      const rb = rankMap.get(b.name);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return a.name.localeCompare(b.name, 'ja');
+    });
+  }, [categories, categoryOrderMap, backend?.rootName]);
+
+  const selectedItem = useMemo(
+    () => items.find((it) => it.id === selectedItemId) ?? null,
+    [items, selectedItemId]
+  );
+
+  const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      if (patch.theme) {
+        setPanelStatusMsg(`THEME CHANGED: ${patch.theme.toUpperCase()}`);
+      } else if (patch.whiteboardMode !== undefined) {
+        setPanelStatusMsg(
+          patch.whiteboardMode ? 'WHITEBOARD: ON' : 'WHITEBOARD: OFF'
+        );
+      } else if (patch.writingDirection) {
+        setPanelStatusMsg(`WRITING: ${patch.writingDirection.toUpperCase()}`);
+      } else if (patch.lang) {
+        setPanelStatusMsg(`LANGUAGE: ${patch.lang.toUpperCase()}`);
+      }
+      return next;
+    });
+  }, []);
+
+  const startResize = useCallback(
+    (pane: 'left' | 'center' | 'panel', e: React.PointerEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = paneWidths[pane];
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = ev.clientX - startX;
+        let nextVal = startWidth;
+        if (pane === 'left') {
+          nextVal = Math.min(380, Math.max(150, startWidth + delta));
+        } else if (pane === 'center') {
+          nextVal = Math.min(500, Math.max(210, startWidth + delta));
+        } else {
+          nextVal = Math.min(480, Math.max(230, startWidth - delta));
+        }
+        setPaneWidths((prev) => {
+          const updated = { ...prev, [pane]: nextVal };
+          try {
+            localStorage.setItem(
+              PANE_WIDTHS_STORAGE_KEY,
+              JSON.stringify(updated)
+            );
+          } catch {
+            // Ignore
+          }
+          return updated;
+        });
+      };
+
+      const onUp = () => {
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [paneWidths]
+  );
+
+  useEffect(() => {
+    if (!themeDropdownOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        themeMenuRef.current &&
+        !themeMenuRef.current.contains(e.target as Node)
+      ) {
+        setThemeDropdownOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleClickOutside);
+    return () => window.removeEventListener('mousedown', handleClickOutside);
+  }, [themeDropdownOpen]);
+
+  const loadCategoryContents = useCallback(
+    async (activeBackend: WorkspaceBackend, categoryName: string) => {
+      const [loadedItems, loadedMedia] = await Promise.all([
+        activeBackend.listItems(categoryName),
+        activeBackend.listCategoryMedia(categoryName),
+      ]);
+      setItems(loadedItems);
+      setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
+      setCategoryMedia(loadedMedia);
+      setCheckedItemIds((prev) =>
+        prev.filter((id) => loadedItems.some((it) => it.id === id))
+      );
+      setSelectedItemId((prev) => {
+        if (prev && loadedItems.some((it) => it.id === prev)) return prev;
+        return loadedItems[0]?.id ?? null;
+      });
+    },
+    []
+  );
+
+  const refreshWorkspace = useCallback(
+    async (activeBackend: WorkspaceBackend, preferredCategory?: string | null) => {
+      const cats = await activeBackend.listCategories();
+      setCategories(cats);
+      setCheckedCategories((prev) =>
+        prev.filter((name) => cats.some((c) => c.name === name))
+      );
+
+      const catItemEntries = await Promise.all(
+        cats.map(
+          async (c) =>
+            [c.name, await activeBackend.listItems(c.name)] as const
+        )
+      );
+      const nextByCategory = Object.fromEntries(catItemEntries);
+      setItemsByCategory(nextByCategory);
+
+      const catKey = `${activeBackend.rootName}::categories`;
+      const savedOrder = categoryOrderMap[catKey] ?? [];
+      let fallbackFirst = cats[0]?.name ?? null;
+      if (savedOrder.length > 0 && cats.length > 0) {
+        const rankMap = new Map<string, number>();
+        savedOrder.forEach((name, idx) => rankMap.set(name, idx));
+        const sorted = [...cats].sort((a, b) => {
+          const ra = rankMap.get(a.name);
+          const rb = rankMap.get(b.name);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra !== undefined) return -1;
+          if (rb !== undefined) return 1;
+          return a.name.localeCompare(b.name, 'ja');
+        });
+        fallbackFirst = sorted[0]?.name ?? null;
+      }
+
+      const nextCat =
+        preferredCategory && cats.some((c) => c.name === preferredCategory)
+          ? preferredCategory
+          : fallbackFirst;
+      setSelectedCategory(nextCat);
+
+      if (nextCat) {
+        const loadedItems = nextByCategory[nextCat] ?? [];
+        const loadedMedia = await activeBackend.listCategoryMedia(nextCat);
+        setItems(loadedItems);
+        setCategoryMedia(loadedMedia);
+        setCheckedItemIds((prev) =>
+          prev.filter((id) => loadedItems.some((it) => it.id === id))
+        );
+        setSelectedItemId((prev) => {
+          if (prev && loadedItems.some((it) => it.id === prev)) return prev;
+          return loadedItems[0]?.id ?? null;
+        });
+      } else {
+        setItems([]);
+        setCategoryMedia([]);
+        setSelectedItemId(null);
+      }
+    },
+    [categoryOrderMap]
+  );
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = dirtyItemRef.current;
+    if (!pending || !backend) return;
+
+    dirtyItemRef.current = null;
+    try {
+      const saved = await backend.saveItem(
+        pending.item.categoryName,
+        pending.item,
+        pending.previousFileName
+      );
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === pending.item.id || it.id === saved.id ? saved : it
+        )
+      );
+      setItemsByCategory((prev) => {
+        const catList = prev[pending.item.categoryName];
+        if (!catList) return prev;
+        return {
+          ...prev,
+          [pending.item.categoryName]: catList.map((it) =>
+            it.id === pending.item.id || it.id === saved.id ? saved : it
+          ),
+        };
+      });
+      setSelectedItemId((prev) =>
+        prev === pending.item.id ? saved.id : prev
+      );
+    } catch {
+      setPanelStatusMsg('SAVE ERROR');
+    }
+  }, [backend]);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const lastHandle = await loadLastDirectoryHandle();
+      if (lastHandle) {
+        const permitted = await verifyFsaPermission(lastHandle, false);
+        if (permitted && mounted) {
+          const fsa = createFsaBackend(lastHandle);
+          setBackend(fsa);
+          await refreshWorkspace(fsa);
+          return;
+        }
+      }
+      const virtual = await createVirtualBackend();
+      if (!mounted) return;
+      setBackend(virtual);
+      await refreshWorkspace(virtual);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [refreshWorkspace]);
+
+  const handleOpenLocalFolder = async () => {
+    await flushPendingSave();
+    setFsaNotice(null);
+
+    if (typeof window.showDirectoryPicker !== 'function') {
+      setFsaNotice({
+        type: 'unsupported',
+        message:
+          settings.lang === 'en'
+            ? 'File System Access API is not supported in this browser (Chrome / Edge recommended). Running in local browser storage.'
+            : 'お使いのブラウザは File System Access API に非対応です（Chrome / Edge 推奨）。現在はブラウザ内ローカル保存領域で動作しています。',
+      });
+      return;
+    }
+
+    try {
+      const handle = await window.showDirectoryPicker({
+        id: 'monoframe-workspace',
+        mode: 'readwrite',
+      });
+      const ok = await verifyFsaPermission(handle, true);
+      if (!ok) {
+        setFsaNotice({
+          type: 'error',
+          message:
+            settings.lang === 'en'
+              ? 'Read/write permission was denied.'
+              : 'フォルダへの読み書き権限が許可されませんでした。',
+        });
+        return;
+      }
+      await saveLastDirectoryHandle(handle);
+      const fsa = createFsaBackend(handle);
+      setBackend(fsa);
+      setPanelStatusMsg(`MOUNTED: ${handle.name}`);
+      await refreshWorkspace(fsa);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (err instanceof DOMException && err.name === 'SecurityError') {
+        setFsaNotice({
+          type: 'iframe',
+          message:
+            settings.lang === 'en'
+              ? 'Folder picker is restricted inside preview iframe. Use "Open in New Tab" for direct PC folder access.'
+              : 'プレビュー用の埋め込みフレーム内ではPCのフォルダ選択ダイアログがブラウザにより制限されています。PCのローカルフォルダを直接開く場合は「別タブで開く」をご利用ください。',
+        });
+        return;
+      }
+      setFsaNotice({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Failed to open folder.',
+      });
+    }
+  };
+
+  const handleSelectCategory = async (name: string) => {
+    if (!backend || name === selectedCategory) return;
+    await flushPendingSave();
+    setSelectedCategory(name);
+    await loadCategoryContents(backend, name);
+  };
+
+  const handleSelectItemFromTree = async (
+    categoryName: string,
+    item: WorkspaceItem
+  ) => {
+    if (!backend) return;
+    if (categoryName === selectedCategory) {
+      if (item.id !== selectedItemId) {
+        await flushPendingSave();
+        setSelectedItemId(item.id);
+      }
+      return;
+    }
+    await flushPendingSave();
+    setSelectedCategory(categoryName);
+    const [loadedItems, loadedMedia] = await Promise.all([
+      backend.listItems(categoryName),
+      backend.listCategoryMedia(categoryName),
+    ]);
+    setItems(loadedItems);
+    setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
+    setCategoryMedia(loadedMedia);
+    setCheckedItemIds((prev) =>
+      prev.filter((id) => loadedItems.some((it) => it.id === id))
+    );
+    setSelectedItemId(
+      loadedItems.some((it) => it.id === item.id)
+        ? item.id
+        : loadedItems[0]?.id ?? null
+    );
+  };
+
+  const getCategoryOrderKey = useCallback(
+    () => `${backend?.rootName ?? 'default'}::categories`,
+    [backend?.rootName]
+  );
+
+  const updateCategoryOrderList = useCallback(
+    (orderedNames: string[]) => {
+      const key = getCategoryOrderKey();
+      setCategoryOrderMap((prev) => {
+        const next = { ...prev, [key]: orderedNames };
+        try {
+          localStorage.setItem(CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    [getCategoryOrderKey]
+  );
+
+  const handleToggleCheckCategory = useCallback(
+    (name: string, shiftKey: boolean) => {
+      setCheckedCategories((prev) => {
+        if (shiftKey && lastCheckedCategoryRef.current) {
+          const visibleNames = orderedCategories.map((c) => c.name);
+          const startIdx = visibleNames.indexOf(lastCheckedCategoryRef.current);
+          const endIdx = visibleNames.indexOf(name);
+          if (startIdx !== -1 && endIdx !== -1) {
+            const [lo, hi] =
+              startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+            const rangeNames = visibleNames.slice(lo, hi + 1);
+            const merged = new Set(prev);
+            for (const rn of rangeNames) merged.add(rn);
+            lastCheckedCategoryRef.current = name;
+            return Array.from(merged);
+          }
+        }
+
+        lastCheckedCategoryRef.current = name;
+        if (prev.includes(name)) {
+          return prev.filter((n) => n !== name);
+        }
+        return [...prev, name];
+      });
+    },
+    [orderedCategories]
+  );
+
+  const handleToggleCheckAllCategories = useCallback(() => {
+    const visibleNames = orderedCategories.map((c) => c.name);
+    if (visibleNames.length === 0) return;
+    setCheckedCategories((prev) => {
+      const prevSet = new Set(prev);
+      const allSelected = visibleNames.every((n) => prevSet.has(n));
+      if (allSelected) return [];
+      return visibleNames;
+    });
+  }, [orderedCategories]);
+
+  const handleMoveCategories = useCallback(
+    (direction: MoveDirection) => {
+      if (orderedCategories.length <= 1) return;
+      const names = orderedCategories.map((c) => c.name);
+      const checkedVisible = checkedCategories.filter((n) => names.includes(n));
+      const targetNames =
+        checkedVisible.length > 0
+          ? checkedVisible
+          : selectedCategory && names.includes(selectedCategory)
+          ? [selectedCategory]
+          : [];
+      if (targetNames.length === 0) return;
+
+      const targetSet = new Set(targetNames);
+      let next = [...names];
+
+      if (direction === 'up') {
+        for (let i = 1; i < next.length; i++) {
+          if (targetSet.has(next[i]) && !targetSet.has(next[i - 1])) {
+            const tmp = next[i - 1];
+            next[i - 1] = next[i];
+            next[i] = tmp;
+          }
+        }
+      } else if (direction === 'down') {
+        for (let i = next.length - 2; i >= 0; i--) {
+          if (targetSet.has(next[i]) && !targetSet.has(next[i + 1])) {
+            const tmp = next[i + 1];
+            next[i + 1] = next[i];
+            next[i] = tmp;
+          }
+        }
+      } else if (direction === 'top') {
+        const picked = next.filter((n) => targetSet.has(n));
+        const rest = next.filter((n) => !targetSet.has(n));
+        next = [...picked, ...rest];
+      } else {
+        const picked = next.filter((n) => targetSet.has(n));
+        const rest = next.filter((n) => !targetSet.has(n));
+        next = [...rest, ...picked];
+      }
+
+      updateCategoryOrderList(next);
+      setPanelStatusMsg(`CAT MOVED: ${direction.toUpperCase()}`);
+    },
+    [orderedCategories, checkedCategories, selectedCategory, updateCategoryOrderList]
+  );
+
+  const handleReorderCategory = useCallback(
+    (draggedName: string, targetName: string, position: 'before' | 'after') => {
+      if (draggedName === targetName) return;
+      const names = orderedCategories.map((c) => c.name);
+      if (!names.includes(draggedName) || !names.includes(targetName)) return;
+
+      const checkedVisible = checkedCategories.filter((n) => names.includes(n));
+      const movingSet = new Set(
+        checkedVisible.includes(draggedName) ? checkedVisible : [draggedName]
+      );
+      if (movingSet.has(targetName)) return;
+
+      const movingOrdered = names.filter((n) => movingSet.has(n));
+      const remaining = names.filter((n) => !movingSet.has(n));
+      const targetIdx = remaining.indexOf(targetName);
+      if (targetIdx === -1) return;
+
+      const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+      const next = [
+        ...remaining.slice(0, insertIdx),
+        ...movingOrdered,
+        ...remaining.slice(insertIdx),
+      ];
+
+      updateCategoryOrderList(next);
+      setPanelStatusMsg(`CAT REORDERED: ${draggedName}`);
+    },
+    [orderedCategories, checkedCategories, updateCategoryOrderList]
+  );
+
+  const handleCreateCategory = async (name: string) => {
+    if (!backend) return;
+    await flushPendingSave();
+    await backend.createCategory(name);
+    const safeName = name.trim().replace(/[\\/:*?"<>|]/g, '_');
+    const currentOrder = orderedCategories.map((c) => c.name);
+    if (safeName && !currentOrder.includes(safeName)) {
+      updateCategoryOrderList([...currentOrder, safeName]);
+    }
+    await refreshWorkspace(backend, safeName || name);
+  };
+
+  const handleRenameCategory = async (oldName: string, newName: string) => {
+    if (!backend) return;
+    await flushPendingSave();
+    const safeNewName = await backend.renameCategory(oldName, newName);
+    if (safeNewName === oldName) return;
+
+    const key = getCategoryOrderKey();
+    const currentOrder =
+      categoryOrderMap[key] && categoryOrderMap[key].length > 0
+        ? categoryOrderMap[key]
+        : orderedCategories.map((c) => c.name);
+    updateCategoryOrderList(
+      currentOrder.map((n) => (n === oldName ? safeNewName : n))
+    );
+
+    const oldOrderKey = `${backend.rootName}::${oldName}`;
+    const newOrderKey = `${backend.rootName}::${safeNewName}`;
+    setManualOrderMap((prev) => {
+      if (!prev[oldOrderKey]) return prev;
+      const next = { ...prev, [newOrderKey]: prev[oldOrderKey] };
+      delete next[oldOrderKey];
+      try {
+        localStorage.setItem(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    const oldMarkPrefix = `${backend.rootName}::${oldName}/`;
+    const newMarkPrefix = `${backend.rootName}::${safeNewName}/`;
+    setItemMarksMap((prev) => {
+      const next: Record<string, MarkId> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.startsWith(oldMarkPrefix)) {
+          next[`${newMarkPrefix}${k.slice(oldMarkPrefix.length)}`] = v;
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setVisualMarksMap((prev) => {
+      const next: Record<string, VisualTextMark[]> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.startsWith(oldMarkPrefix)) {
+          next[`${newMarkPrefix}${k.slice(oldMarkPrefix.length)}`] = v;
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setCheckedCategories((prev) =>
+      prev.map((n) => (n === oldName ? safeNewName : n))
+    );
+
+    if (selectedItemId && selectedItemId.startsWith(`${oldName}/`)) {
+      setSelectedItemId(`${safeNewName}/${selectedItemId.slice(oldName.length + 1)}`);
+    }
+
+    const nextSelectedCat =
+      selectedCategory === oldName ? safeNewName : selectedCategory;
+    await refreshWorkspace(backend, nextSelectedCat);
+    setPanelStatusMsg(`RENAMED CAT: ${safeNewName}`);
+  };
+
+  const handleDeleteCategories = async (names: string[]) => {
+    if (!backend || names.length === 0) return;
+    const nameSet = new Set(names);
+    if (dirtyItemRef.current && nameSet.has(dirtyItemRef.current.item.categoryName)) {
+      dirtyItemRef.current = null;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    }
+
+    for (const name of names) {
+      await backend.deleteCategory(name);
+    }
+
+    const currentOrder = orderedCategories.map((c) => c.name);
+    updateCategoryOrderList(currentOrder.filter((n) => !nameSet.has(n)));
+
+    setManualOrderMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const name of names) {
+        const orderKey = `${backend.rootName}::${name}`;
+        if (next[orderKey]) {
+          delete next[orderKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setItemMarksMap((prev) => {
+      const next: Record<string, MarkId> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        const matched = names.some((name) =>
+          k.startsWith(`${backend.rootName}::${name}/`)
+        );
+        if (matched) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setVisualMarksMap((prev) => {
+      const next: Record<string, VisualTextMark[]> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        const matched = names.some((name) =>
+          k.startsWith(`${backend.rootName}::${name}/`)
+        );
+        if (matched) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setCheckedCategories((prev) => prev.filter((n) => !nameSet.has(n)));
+    await refreshWorkspace(
+      backend,
+      selectedCategory && nameSet.has(selectedCategory)
+        ? null
+        : selectedCategory
+    );
+    setPanelStatusMsg(
+      names.length === 1
+        ? `DELETED CAT: ${names[0]}`
+        : `DELETED: ${names.length} CATEGORIES`
+    );
+  };
+
+  const handleSelectItem = async (item: WorkspaceItem) => {
+    if (item.id === selectedItemId) return;
+    await flushPendingSave();
+    setSelectedItemId(item.id);
+  };
+
+  const handleUpdateDraft = useCallback(
+    (patch: Partial<Pick<WorkspaceItem, 'title' | 'status' | 'body'>>) => {
+      if (!selectedItem || !backend) return;
+      const prevFileName =
+        dirtyItemRef.current?.item.id === selectedItem.id
+          ? dirtyItemRef.current.previousFileName
+          : selectedItem.fileName;
+
+      const nextBody = patch.body ?? selectedItem.body;
+      const nextTitle = patch.title ?? selectedItem.title;
+      const nextStatus = patch.status ?? selectedItem.status;
+
+      const updated: WorkspaceItem = {
+        ...selectedItem,
+        title: nextTitle,
+        status: nextStatus,
+        body: nextBody,
+        previewText: extractPreviewText(nextBody, selectedItem.extension),
+        updatedAt: Date.now(),
+      };
+
+      setItems((prev) =>
+        prev.map((it) => (it.id === selectedItem.id ? updated : it))
+      );
+      setItemsByCategory((prev) => {
+        const catList = prev[selectedItem.categoryName];
+        if (!catList) return prev;
+        return {
+          ...prev,
+          [selectedItem.categoryName]: catList.map((it) =>
+            it.id === selectedItem.id ? updated : it
+          ),
+        };
+      });
+      dirtyItemRef.current = { item: updated, previousFileName: prevFileName };
+
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        flushPendingSave();
+      }, 550);
+    },
+    [selectedItem, backend, flushPendingSave]
+  );
+
+  const getOrderKey = useCallback(
+    (categoryName: string | null) =>
+      `${backend?.rootName ?? 'default'}::${categoryName ?? ''}`,
+    [backend?.rootName]
+  );
+
+  const updateCategoryManualOrder = useCallback(
+    (categoryName: string, orderedFileNames: string[]) => {
+      const key = getOrderKey(categoryName);
+      setManualOrderMap((prev) => {
+        const next = { ...prev, [key]: orderedFileNames };
+        try {
+          localStorage.setItem(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [getOrderKey]
+  );
+
+  const getItemMarkKey = useCallback(
+    (categoryName: string, fileName: string) =>
+      `${backend?.rootName ?? 'default'}::${categoryName}/${fileName}`,
+    [backend?.rootName]
+  );
+
+  const getItemMark = useCallback(
+    (item: WorkspaceItem): MarkId | null =>
+      itemMarksMap[getItemMarkKey(item.categoryName, item.fileName)] ?? null,
+    [itemMarksMap, getItemMarkKey]
+  );
+
+  const handleSetItemMark = useCallback(
+    (item: WorkspaceItem, markId: MarkId | null) => {
+      const key = getItemMarkKey(item.categoryName, item.fileName);
+      setItemMarksMap((prev) => {
+        const next = { ...prev };
+        if (markId) {
+          next[key] = markId;
+        } else {
+          delete next[key];
+        }
+        try {
+          localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+      setPanelStatusMsg(
+        markId
+          ? `MARKED: ${getMarkLabel(markId, settings.lang)}`
+          : 'MARK CLEARED'
+      );
+    },
+    [getItemMarkKey, settings.lang]
+  );
+
+  const handleSetItemsMark = useCallback(
+    (targets: WorkspaceItem[], markId: MarkId | null) => {
+      if (targets.length === 0) return;
+      setItemMarksMap((prev) => {
+        const next = { ...prev };
+        for (const item of targets) {
+          const key = getItemMarkKey(item.categoryName, item.fileName);
+          if (markId) {
+            next[key] = markId;
+          } else {
+            delete next[key];
+          }
+        }
+        try {
+          localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+      setPanelStatusMsg(
+        markId
+          ? `MARKED (${targets.length}): ${getMarkLabel(markId, settings.lang)}`
+          : `MARK CLEARED (${targets.length})`
+      );
+    },
+    [getItemMarkKey, settings.lang]
+  );
+
+  const getVisualMarks = useCallback(
+    (item: WorkspaceItem): VisualTextMark[] =>
+      visualMarksMap[getItemMarkKey(item.categoryName, item.fileName)] ?? [],
+    [visualMarksMap, getItemMarkKey]
+  );
+
+  const handleUpdateVisualMarks = useCallback(
+    (item: WorkspaceItem, nextMarks: VisualTextMark[]) => {
+      const key = getItemMarkKey(item.categoryName, item.fileName);
+      setVisualMarksMap((prev) => {
+        const next = { ...prev };
+        if (nextMarks.length > 0) {
+          next[key] = nextMarks;
+        } else {
+          delete next[key];
+        }
+        try {
+          localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [getItemMarkKey]
+  );
+
+  const handleDeleteItems = async (targets: WorkspaceItem[]) => {
+    if (!backend || targets.length === 0) return;
+    const targetIds = new Set(targets.map((t) => t.id));
+    if (dirtyItemRef.current && targetIds.has(dirtyItemRef.current.item.id)) {
+      dirtyItemRef.current = null;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    }
+
+    for (const target of targets) {
+      await backend.deleteItem(target.categoryName, target.fileName);
+    }
+
+    const catName = targets[0].categoryName;
+    const deletedNames = new Set(targets.map((t) => t.fileName));
+    const key = getOrderKey(catName);
+    if (manualOrderMap[key]) {
+      updateCategoryManualOrder(
+        catName,
+        manualOrderMap[key].filter((fn) => !deletedNames.has(fn))
+      );
+    }
+
+    setItemMarksMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const target of targets) {
+        const mKey = getItemMarkKey(target.categoryName, target.fileName);
+        if (next[mKey]) {
+          delete next[mKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setVisualMarksMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const target of targets) {
+        const mKey = getItemMarkKey(target.categoryName, target.fileName);
+        if (next[mKey]) {
+          delete next[mKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        localStorage.setItem(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    setCheckedItemIds((prev) => prev.filter((id) => !targetIds.has(id)));
+    await refreshWorkspace(backend, catName);
+    setPanelStatusMsg(
+      targets.length === 1
+        ? `DELETED: ${targets[0].fileName}`
+        : `DELETED: ${targets.length} FILES`
+    );
+  };
+
+  const handleRenameItemTitle = async (
+    item: WorkspaceItem,
+    newTitle: string
+  ) => {
+    if (!backend) return;
+    const trimmed = newTitle.trim();
+    if (!trimmed || trimmed === item.title) return;
+
+    await flushPendingSave();
+    const updatedDraft: WorkspaceItem = {
+      ...item,
+      title: trimmed,
+    };
+    const saved = await backend.saveItem(
+      item.categoryName,
+      updatedDraft,
+      item.fileName
+    );
+    if (saved.fileName !== item.fileName) {
+      const oldKey = getItemMarkKey(item.categoryName, item.fileName);
+      const newKey = getItemMarkKey(saved.categoryName, saved.fileName);
+      setItemMarksMap((prev) => {
+        if (!prev[oldKey]) return prev;
+        const next = { ...prev, [newKey]: prev[oldKey] };
+        delete next[oldKey];
+        try {
+          localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    }
+    setItems((prev) => prev.map((it) => (it.id === item.id ? saved : it)));
+    setItemsByCategory((prev) => {
+      const catList = prev[item.categoryName];
+      if (!catList) return prev;
+      return {
+        ...prev,
+        [item.categoryName]: catList.map((it) =>
+          it.id === item.id ? saved : it
+        ),
+      };
+    });
+    setPanelStatusMsg(`RENAMED: ${saved.title}`);
+  };
+
+  const handleUploadMediaFiles = async (files: File[]) => {
+    if (!backend || !selectedItem) return [];
+    const results: Array<{
+      relativePath: string;
+      fileName: string;
+      kind: 'image' | 'video';
+    }> = [];
+    for (const file of files) {
+      const saved = await backend.saveMediaAsset(
+        selectedItem.categoryName,
+        file,
+        file.name
+      );
+      results.push({
+        relativePath: saved.relativePath,
+        fileName: saved.fileName,
+        kind: saved.kind,
+      });
+    }
+    const updatedMedia = await backend.listCategoryMedia(
+      selectedItem.categoryName
+    );
+    setCategoryMedia(updatedMedia);
+    return results;
+  };
+
+  const handleDeleteMediaAsset = async (relativePath: string) => {
+    if (!backend || !selectedItem) return;
+    await backend.deleteMediaAsset(selectedItem.categoryName, relativePath);
+    const updatedMedia = await backend.listCategoryMedia(
+      selectedItem.categoryName
+    );
+    setCategoryMedia(updatedMedia);
+
+    const escapedPath = relativePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const refRegex = new RegExp(
+      `\\r?\\n?!\\[[^\\]]*\\]\\((?:\\.\\/)?${escapedPath}\\)\\r?\\n?`,
+      'g'
+    );
+    if (refRegex.test(selectedItem.body)) {
+      const nextBody = selectedItem.body
+        .replace(refRegex, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .replace(/^\n+|\n+$/g, '');
+      handleUpdateDraft({ body: nextBody });
+    }
+
+    const fileLabel = relativePath.replace(/^assets\//, '');
+    setPanelStatusMsg(`MEDIA DELETED: ${fileLabel}`);
+  };
+
+  const importStandaloneFiles = async (
+    files: File[],
+    targetCategoryOverride?: string
+  ) => {
+    if (!backend || files.length === 0) return;
+    const textFiles = files.filter((f) => isSupportedTextFile(f));
+    if (textFiles.length === 0) {
+      setPanelStatusMsg('UNSUPPORTED FILE TYPE');
+      return;
+    }
+
+    await flushPendingSave();
+    const targetCategory =
+      targetCategoryOverride ||
+      selectedCategory ||
+      categories[0]?.name ||
+      '未整理';
+    if (!categories.some((c) => c.name === targetCategory)) {
+      await backend.createCategory(targetCategory);
+    }
+
+    let lastSaved: WorkspaceItem | null = null;
+    for (const file of textFiles) {
+      const rawText = await readTextFileSmart(file);
+      const ext = getExtension(file.name) ?? 'txt';
+      const safeName = sanitizeFileName(file.name, ext);
+      const parsed = parseFileContent(safeName, rawText, file.lastModified);
+      const draft: WorkspaceItem = {
+        id: `${targetCategory}/${safeName}`,
+        categoryName: targetCategory,
+        ...parsed,
+      };
+      lastSaved = await backend.saveItem(targetCategory, draft);
+    }
+
+    await refreshWorkspace(backend, targetCategory);
+    if (lastSaved) {
+      setSelectedItemId(lastSaved.id);
+      setPanelStatusMsg(
+        textFiles.length === 1
+          ? `IMPORTED: ${lastSaved.fileName}`
+          : `IMPORTED: ${textFiles.length} FILES -> ${targetCategory}`
+      );
+    }
+  };
+
+  const handleOpenStandaloneFile = () => {
+    openStandaloneInputRef.current?.click();
+  };
+
+  const handleOverwriteSave = async () => {
+    if (!selectedItem || !backend) return;
+    await flushPendingSave();
+    const saved = await backend.saveItem(
+      selectedItem.categoryName,
+      selectedItem,
+      selectedItem.fileName
+    );
+    setItems((prev) => prev.map((it) => (it.id === saved.id ? saved : it)));
+    setItemsByCategory((prev) => {
+      const catList = prev[saved.categoryName];
+      if (!catList) return prev;
+      return {
+        ...prev,
+        [saved.categoryName]: catList.map((it) =>
+          it.id === saved.id ? saved : it
+        ),
+      };
+    });
+    setPanelStatusMsg(`OVERWRITTEN: ${saved.fileName}`);
+  };
+
+  const handleSaveAs = async () => {
+    if (!selectedItem) return;
+    const defaultExt: SupportedExtension = 'txt';
+    setSaveAsExt(defaultExt);
+    setSaveAsTimestamp(true);
+    setSaveAsFileName(
+      buildSaveAsFileName(selectedItem.title, defaultExt, true)
+    );
+    setShowSaveAsModal(true);
+  };
+
+  const handleConfirmSaveAs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedItem) return;
+
+    // Plain .txt exports clean Square Editor / Log Viewer compatible UTF-8 text; .md and .json preserve structured format
+    const contentToExport =
+      saveAsExt === 'txt'
+        ? selectedItem.body
+        : serializeFileContent(
+            saveAsExt,
+            selectedItem.title,
+            selectedItem.status,
+            selectedItem.body,
+            Date.now()
+          );
+
+    const finalName =
+      saveAsFileName.trim() ||
+      buildSaveAsFileName(selectedItem.title, saveAsExt, saveAsTimestamp);
+
+    setShowSaveAsModal(false);
+
+    const pickerFn = (
+      window as unknown as {
+        showSaveFilePicker?: (opts: {
+          suggestedName: string;
+        }) => Promise<{
+          createWritable: () => Promise<{
+            write: (data: string) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      }
+    ).showSaveFilePicker;
+
+    if (typeof pickerFn === 'function') {
+      try {
+        const handle = await pickerFn({ suggestedName: finalName });
+        const writable = await handle.createWritable();
+        await writable.write(contentToExport);
+        await writable.close();
+        setPanelStatusMsg(`SAVED AS: ${finalName}`);
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+
+    const blob = new Blob([contentToExport], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = finalName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setPanelStatusMsg(`EXPORTED: ${finalName}`);
+  };
+
+  const handleExportBackup = async () => {
+    if (!backend || backupBusy !== 'idle') return;
+    setBackupBusy('exporting');
+    setFsaNotice(null);
+    try {
+      await flushPendingSave();
+      const payload = await exportWorkspaceBackup(
+        backend,
+        manualOrderMap,
+        itemMarksMap,
+        orderedCategories.map((c) => c.name)
+      );
+      const jsonText = JSON.stringify(payload, null, 2);
+
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      const hh = String(now.getHours()).padStart(2, '0');
+      const min = String(now.getMinutes()).padStart(2, '0');
+      const fileName = `SOLID_STOCK_BOARD_BACKUP_${yyyy}${mm}${dd}_${hh}${min}.json`;
+
+      const pickerFn = (
+        window as unknown as {
+          showSaveFilePicker?: (opts: {
+            suggestedName: string;
+          }) => Promise<{
+            createWritable: () => Promise<{
+              write: (data: string) => Promise<void>;
+              close: () => Promise<void>;
+            }>;
+          }>;
+        }
+      ).showSaveFilePicker;
+
+      if (typeof pickerFn === 'function') {
+        try {
+          const handle = await pickerFn({ suggestedName: fileName });
+          const writable = await handle.createWritable();
+          await writable.write(jsonText);
+          await writable.close();
+          setPanelStatusMsg(
+            `BACKUP EXPORTED: ${payload.items.length} ITEMS, ${payload.media.length} MEDIA`
+          );
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+        }
+      }
+
+      const blob = new Blob([jsonText], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setPanelStatusMsg(
+        `BACKUP EXPORTED: ${payload.items.length} ITEMS, ${payload.media.length} MEDIA`
+      );
+    } catch (err) {
+      setFsaNotice({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Backup export failed.',
+      });
+      setPanelStatusMsg('BACKUP EXPORT ERROR');
+    } finally {
+      setBackupBusy('idle');
+    }
+  };
+
+  const handleTriggerImportBackup = () => {
+    if (!backend || backupBusy !== 'idle') return;
+    backupInputRef.current?.click();
+  };
+
+  const handleBackupFileSelected = async (file: File) => {
+    if (!backend) return;
+    setBackupBusy('comparing');
+    setFsaNotice(null);
+    try {
+      await flushPendingSave();
+      const rawText = await readTextFileSmart(file);
+      const payload = parseWorkspaceBackup(rawText);
+      const report = await analyzeBackupDiff(backend, payload);
+      setBackupDiffReport(report);
+      setPanelStatusMsg(
+        `COMPARE: +${report.counts.missingItems} ITEMS, ${report.counts.conflictItems} DIFF`
+      );
+    } catch (err) {
+      setFsaNotice({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Failed to analyze backup file.',
+      });
+      setPanelStatusMsg('BACKUP PARSE ERROR');
+    } finally {
+      setBackupBusy('idle');
+    }
+  };
+
+  const handleExecuteBackupImport = async (options: {
+    selectedItemKeys: Set<string>;
+    selectedMediaKeys: Set<string>;
+    createEmptyMissingCategories: boolean;
+  }) => {
+    if (!backend || !backupDiffReport) return;
+    setBackupImporting(true);
+    try {
+      const result = await applyBackupImport(
+        backend,
+        backupDiffReport,
+        options.selectedItemKeys,
+        options.selectedMediaKeys,
+        options.createEmptyMissingCategories
+      );
+
+      const importedCategoryOrder = backupDiffReport.payload.categoryOrder;
+      if (Array.isArray(importedCategoryOrder) && importedCategoryOrder.length > 0) {
+        const currentOrder = orderedCategories.map((c) => c.name);
+        const existingSet = new Set(currentOrder);
+        const additions = importedCategoryOrder.filter((n) => !existingSet.has(n));
+        if (additions.length > 0) {
+          updateCategoryOrderList([...currentOrder, ...additions]);
+        }
+      }
+
+      const importedOrderMap =
+        backupDiffReport.payload.manualOrderByCategory ?? {};
+      for (const [catName, orderList] of Object.entries(importedOrderMap)) {
+        if (!Array.isArray(orderList) || orderList.length === 0) continue;
+        const key = getOrderKey(catName);
+        const existingOrder = manualOrderMap[key] ?? [];
+        const existingSet = new Set(existingOrder);
+        const additions = orderList.filter((fn) => !existingSet.has(fn));
+        if (additions.length > 0) {
+          updateCategoryManualOrder(catName, [...existingOrder, ...additions]);
+        }
+      }
+
+      const importedMarks = backupDiffReport.payload.itemMarksByKey ?? {};
+      if (Object.keys(importedMarks).length > 0) {
+        setItemMarksMap((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const itemKey of options.selectedItemKeys) {
+            const incomingMark = importedMarks[itemKey];
+            if (incomingMark && VALID_MARK_IDS.has(incomingMark)) {
+              const slashIdx = itemKey.indexOf('/');
+              if (slashIdx > 0) {
+                const catName = itemKey.slice(0, slashIdx);
+                const fName = itemKey.slice(slashIdx + 1);
+                const fullKey = getItemMarkKey(catName, fName);
+                if (!next[fullKey] || options.selectedItemKeys.has(itemKey)) {
+                  next[fullKey] = incomingMark;
+                  changed = true;
+                }
+              }
+            }
+          }
+          if (!changed) return prev;
+          try {
+            localStorage.setItem(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // Ignore
+          }
+          return next;
+        });
+      }
+
+      await refreshWorkspace(backend, selectedCategory);
+      setBackupDiffReport(null);
+      setPanelStatusMsg(
+        `MERGED: +${result.addedItems} ITEMS, +${result.addedMedia} MEDIA, ${result.overwrittenItems} UPDATED`
+      );
+    } catch (err) {
+      setFsaNotice({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Backup import failed.',
+      });
+      setPanelStatusMsg('BACKUP IMPORT ERROR');
+    } finally {
+      setBackupImporting(false);
+    }
+  };
+
+  const openNewItemModal = () => {
+    setNewTitle('');
+    setNewExt('md');
+    setNewTargetCategory(selectedCategory || categories[0]?.name || '');
+    setShowNewModal(true);
+  };
+
+  const handleConfirmCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!backend) return;
+    await flushPendingSave();
+
+    let targetCategory = newTargetCategory.trim();
+    if (!targetCategory) {
+      targetCategory = '未整理';
+      await backend.createCategory(targetCategory);
+    }
+
+    const title = newTitle.trim() || (settings.lang === 'en' ? 'New Idea' : '新規アイデア');
+    const fileName = sanitizeFileName(title, newExt);
+    const initialBody =
+      newExt === 'md'
+        ? `# ${title}\n\n- [ ] \n`
+        : newExt === 'json'
+        ? JSON.stringify(
+            {
+              title,
+              status: '未着手',
+              content: '',
+            },
+            null,
+            2
+          )
+        : `${title}\n\n`;
+
+    const draft: WorkspaceItem = {
+      id: `${targetCategory}/${fileName}`,
+      categoryName: targetCategory,
+      fileName,
+      extension: newExt,
+      title,
+      status: '未着手',
+      body: initialBody,
+      rawContent: initialBody,
+      previewText: extractPreviewText(initialBody, newExt),
+      updatedAt: Date.now(),
+    };
+
+    const saved = await backend.saveItem(targetCategory, draft);
+    setShowNewModal(false);
+
+    const cats = await backend.listCategories();
+    setCategories(cats);
+    setSelectedCategory(targetCategory);
+    const loadedItems = await backend.listItems(targetCategory);
+    const loadedMedia = await backend.listCategoryMedia(targetCategory);
+    setItems(loadedItems);
+    setItemsByCategory((prev) => ({ ...prev, [targetCategory]: loadedItems }));
+    setCategoryMedia(loadedMedia);
+    setSelectedItemId(saved.id);
+    setPanelStatusMsg(`CREATED: ${saved.fileName}`);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        flushPendingSave();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [flushPendingSave]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      setPanelStatusMsg('FULLSCREEN RESTRICTED');
+    }
+  };
+
+  const sortItemsList = useCallback(
+    (list: WorkspaceItem[], mode: SortOption, categoryName: string | null) => {
+      const rankMap = new Map<string, number>();
+      if (mode === 'manual') {
+        const key = getOrderKey(categoryName);
+        const savedOrder = manualOrderMap[key] ?? [];
+        savedOrder.forEach((fn, idx) => rankMap.set(fn, idx));
+      }
+
+      return [...list].sort((a, b) => {
+        const aPin = getItemMark(a) === 'pin' ? 0 : 1;
+        const bPin = getItemMark(b) === 'pin' ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+
+        if (mode === 'manual') {
+          const ra = rankMap.get(a.fileName);
+          const rb = rankMap.get(b.fileName);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra === undefined && rb !== undefined) return -1;
+          if (ra !== undefined && rb === undefined) return 1;
+          return b.updatedAt - a.updatedAt;
+        }
+        if (mode === 'updated_desc') {
+          return b.updatedAt - a.updatedAt;
+        }
+        if (mode === 'title_asc') {
+          return a.title.localeCompare(b.title, 'ja');
+        }
+        return (
+          STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
+          b.updatedAt - a.updatedAt
+        );
+      });
+    },
+    [getItemMark, getOrderKey, manualOrderMap]
+  );
+
+  const filteredAndSortedItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = items.filter((item) => {
+      if (statusFilter !== 'すべて' && item.status !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.fileName.toLowerCase().includes(q) ||
+        item.body.toLowerCase().includes(q)
+      );
+    });
+
+    return sortItemsList(filtered, sortOption, selectedCategory);
+  }, [items, searchQuery, statusFilter, sortOption, selectedCategory, sortItemsList]);
+
+  const handleToggleCheckItem = useCallback(
+    (itemId: string, shiftKey: boolean) => {
+      setCheckedItemIds((prev) => {
+        if (shiftKey && lastCheckedIdRef.current) {
+          const visibleIds = filteredAndSortedItems.map((it) => it.id);
+          const startIdx = visibleIds.indexOf(lastCheckedIdRef.current);
+          const endIdx = visibleIds.indexOf(itemId);
+          if (startIdx !== -1 && endIdx !== -1) {
+            const [lo, hi] =
+              startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+            const rangeIds = visibleIds.slice(lo, hi + 1);
+            const merged = new Set(prev);
+            for (const rid of rangeIds) merged.add(rid);
+            lastCheckedIdRef.current = itemId;
+            return Array.from(merged);
+          }
+        }
+
+        lastCheckedIdRef.current = itemId;
+        if (prev.includes(itemId)) {
+          return prev.filter((id) => id !== itemId);
+        }
+        return [...prev, itemId];
+      });
+    },
+    [filteredAndSortedItems]
+  );
+
+  const handleToggleCheckAll = useCallback(() => {
+    const visibleIds = filteredAndSortedItems.map((it) => it.id);
+    if (visibleIds.length === 0) return;
+    setCheckedItemIds((prev) => {
+      const prevSet = new Set(prev);
+      const allSelected = visibleIds.every((id) => prevSet.has(id));
+      if (allSelected) {
+        const visibleSet = new Set(visibleIds);
+        return prev.filter((id) => !visibleSet.has(id));
+      }
+      const merged = new Set(prev);
+      for (const id of visibleIds) merged.add(id);
+      return Array.from(merged);
+    });
+  }, [filteredAndSortedItems]);
+
+  const handleMoveItems = useCallback(
+    (direction: MoveDirection) => {
+      if (!selectedCategory || items.length <= 1) return;
+
+      const visibleIds = filteredAndSortedItems.map((it) => it.id);
+      const visibleSet = new Set(visibleIds);
+      const checkedVisible = checkedItemIds.filter((id) => visibleSet.has(id));
+      const targetIds =
+        checkedVisible.length > 0
+          ? checkedVisible
+          : selectedItemId && visibleSet.has(selectedItemId)
+          ? [selectedItemId]
+          : [];
+
+      if (targetIds.length === 0) return;
+      const targetSet = new Set(targetIds);
+
+      const fullOrdered = sortItemsList(items, sortOption, selectedCategory);
+      const visibleOrdered = fullOrdered.filter((it) => visibleSet.has(it.id));
+
+      const applyGroupMove = (group: WorkspaceItem[]) => {
+        const next = [...group];
+        if (direction === 'up') {
+          for (let i = 1; i < next.length; i++) {
+            if (targetSet.has(next[i].id) && !targetSet.has(next[i - 1].id)) {
+              const tmp = next[i - 1];
+              next[i - 1] = next[i];
+              next[i] = tmp;
+            }
+          }
+        } else if (direction === 'down') {
+          for (let i = next.length - 2; i >= 0; i--) {
+            if (targetSet.has(next[i].id) && !targetSet.has(next[i + 1].id)) {
+              const tmp = next[i + 1];
+              next[i + 1] = next[i];
+              next[i] = tmp;
+            }
+          }
+        } else if (direction === 'top') {
+          const picked = next.filter((it) => targetSet.has(it.id));
+          const rest = next.filter((it) => !targetSet.has(it.id));
+          return [...picked, ...rest];
+        } else {
+          const picked = next.filter((it) => targetSet.has(it.id));
+          const rest = next.filter((it) => !targetSet.has(it.id));
+          return [...rest, ...picked];
+        }
+        return next;
+      };
+
+      const pinnedVisible = visibleOrdered.filter(
+        (it) => getItemMark(it) === 'pin'
+      );
+      const unpinnedVisible = visibleOrdered.filter(
+        (it) => getItemMark(it) !== 'pin'
+      );
+      const nextVisible = [
+        ...applyGroupMove(pinnedVisible),
+        ...applyGroupMove(unpinnedVisible),
+      ];
+
+      let vIdx = 0;
+      const mergedFull = fullOrdered.map((it) =>
+        visibleSet.has(it.id) ? nextVisible[vIdx++] : it
+      );
+
+      updateCategoryManualOrder(
+        selectedCategory,
+        mergedFull.map((it) => it.fileName)
+      );
+      if (sortOption !== 'manual') {
+        setSortOption('manual');
+      }
+      setPanelStatusMsg(`MOVED: ${direction.toUpperCase()}`);
+    },
+    [
+      selectedCategory,
+      items,
+      filteredAndSortedItems,
+      checkedItemIds,
+      selectedItemId,
+      sortItemsList,
+      sortOption,
+      getItemMark,
+      updateCategoryManualOrder,
+    ]
+  );
+
+  const resolveMediaUrl = useCallback(
+    async (categoryName: string, relativePath: string) => {
+      if (!backend) return null;
+      return backend.resolveMediaUrl(categoryName, relativePath);
+    },
+    [backend]
+  );
+
+  const handleHistoryChange = useCallback((undoable: boolean, redoable: boolean) => {
+    setCanUndo(undoable);
+    setCanRedo(redoable);
+  }, []);
+
+  const charCount = selectedItem ? selectedItem.body.length : 0;
+  const lineCount = selectedItem
+    ? selectedItem.body.split(/\r?\n/).length
+    : 0;
+
+  return (
+    <div
+      data-theme={settings.theme}
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] p-1.5 text-[var(--text-primary)]"
+    >
+      <div className="flex flex-1 min-h-0 flex-col overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-panel)]">
+        {/* Hidden input for OPEN standalone file */}
+        <input
+          ref={openStandaloneInputRef}
+          type="file"
+          accept=".md,.txt,.json,text/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files || []);
+            if (files.length > 0) void importStandaloneFiles(files);
+            e.target.value = '';
+          }}
+        />
+
+        {/* Hidden input for Backup JSON Compare & Import */}
+        <input
+          ref={backupInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleBackupFileSelected(file);
+            e.target.value = '';
+          }}
+        />
+
+        {/* Header Bar */}
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5">
+          {/* Zone 1: Brand Mark + Borderless Wordmark + Subtitle */}
+          <div className="flex min-w-0 items-center gap-2.5 shrink-0">
+            <img
+              src="/assets/aistudio/2026y12m14d_201639038_8354e724.png"
+              alt="SOLID STOCK BOARD"
+              className={`h-8 w-8 shrink-0 object-contain ${
+                settings.theme === 'black'
+                  ? 'mix-blend-screen'
+                  : 'invert mix-blend-multiply'
+              }`}
+            />
+            <span className="text-[13px] font-bold tracking-[0.14em] text-[var(--text-primary)] whitespace-nowrap">
+              SOLID STOCK BOARD
+            </span>
+            <span className="hidden lg:inline-block border-l border-[var(--border-main)] pl-2.5 font-mono-tabular text-[10px] font-medium tracking-[0.16em] text-[var(--text-muted)] whitespace-nowrap">
+              IDEA &amp; CONTENT ARCHIVE
+            </span>
+          </div>
+
+        {/* Zone 2: Search Bar (shifted toward right away from subtitle) */}
+        <div className="relative ml-auto w-full min-w-[150px] max-w-[260px]">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={dict.searchPlaceholder}
+            className="h-7 w-full border border-[var(--border-main)] bg-[var(--bg-input)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label={dict.clearSearch}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Zone 3: SIZE + FONT + Whiteboard + Theme + Compact Actions + Open in New Tab + Fullscreen */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* Square Editor Style SIZE Slider */}
+          <div className="hidden lg:flex h-7 items-center gap-2 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2">
+            <span className="font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-secondary)]">
+              {dict.sizePrefix}
+            </span>
+            <input
+              type="range"
+              aria-label={dict.fontSizeAria}
+              min={11}
+              max={28}
+              step={1}
+              value={settings.fontSize}
+              onChange={(e) =>
+                handleUpdateSettings({ fontSize: Number(e.target.value) })
+              }
+              className="square-slider w-20"
+            />
+            <span className="w-9 text-right font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)]">
+              {settings.fontSize}PX
+            </span>
+          </div>
+
+          {/* Square Editor Style FONT Selector */}
+          <div className="hidden xl:flex h-7 items-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2">
+            <span className="font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-secondary)]">
+              {dict.fontPrefix}:
+            </span>
+            <select
+              aria-label={dict.fontPrefix}
+              value={settings.fontFamily}
+              onChange={(e) =>
+                handleUpdateSettings({
+                  fontFamily: e.target.value as EditorFontFamily,
+                })
+              }
+              className="cursor-pointer bg-transparent font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)] focus:outline-none"
+            >
+              <option value="sans" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.fontSans}
+              </option>
+              <option value="mono" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.fontMono}
+              </option>
+              <option value="serif" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.fontSerif}
+              </option>
+            </select>
+          </div>
+
+          {/* Fixed-Width Whiteboard Mode Quick Toggle */}
+          <button
+            type="button"
+            onClick={() =>
+              handleUpdateSettings({ whiteboardMode: !settings.whiteboardMode })
+            }
+            title={dict.whiteboardTitle}
+            className={`flex h-7 w-20 shrink-0 items-center justify-center border px-1.5 font-mono-tabular text-[10px] font-semibold transition-colors whitespace-nowrap ${
+              settings.whiteboardMode
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {settings.whiteboardMode ? dict.whiteboardOn : dict.whiteboardOff}
+          </button>
+
+          {/* Fixed-Width Theme Toggle + Dropdown */}
+          <div ref={themeMenuRef} className="relative flex items-center shrink-0">
+            <div className="flex h-7 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
+              <button
+                type="button"
+                onClick={() =>
+                  handleUpdateSettings({
+                    theme: THEME_META[settings.theme].next,
+                  })
+                }
+                title={dict.themeCycleTitle}
+                className="flex h-full w-20 items-center gap-2 px-2 font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap"
+              >
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full border border-[var(--border-strong)]"
+                  style={{ backgroundColor: THEME_META[settings.theme].swatch }}
+                />
+                <span className="truncate">{THEME_META[settings.theme].label}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={dict.themeMenuOpenAria}
+                onClick={() => setThemeDropdownOpen((v) => !v)}
+                className="flex h-full items-center border-l border-[var(--border-main)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {themeDropdownOpen && (
+              <div className="absolute right-0 top-full z-50 mt-1 w-40 border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-lg">
+                <div className="border-b border-[var(--border-main)] px-3 py-1.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+                  {dict.themeSwitcherTitle}
+                </div>
+                {(['black', 'gray', 'mono'] as AppTheme[]).map((t) => {
+                  const active = settings.theme === t;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        handleUpdateSettings({ theme: t });
+                        setThemeDropdownOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-2 font-mono-tabular text-xs transition-colors ${
+                        active
+                          ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <span
+                          className="h-3 w-3 rounded-full border border-[var(--border-strong)]"
+                          style={{ backgroundColor: THEME_META[t].swatch }}
+                        />
+                        <span>{THEME_META[t].label}</span>
+                      </span>
+                      {active && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOpenLocalFolder}
+            className="flex h-7 items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap shrink-0"
+          >
+            <FolderOpen className="h-3 w-3 text-[var(--accent)]" />
+            <span>{dict.openFolder}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openNewItemModal}
+            disabled={!backend}
+            className="flex h-7 items-center gap-1 bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3 w-3" />
+            <span>{dict.newItem}</span>
+          </button>
+
+          <a
+            href={window.location.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={dict.openInNewTab}
+            aria-label={dict.openInNewTab}
+            className="flex h-7 w-7 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] shrink-0"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            title={isFullscreen ? dict.fullscreenExit : dict.fullscreenEnter}
+            aria-label={isFullscreen ? dict.fullscreenExit : dict.fullscreenEnter}
+            className="flex h-7 w-7 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] shrink-0"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Optional Notice when Browser Blocks Folder Picker Inside Iframe */}
+      {fsaNotice && (
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--accent)] bg-[var(--bg-surface)] px-5 py-2 text-xs text-[var(--text-primary)]">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            <span>{fsaNotice.message}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-3">
+            {fsaNotice.type === 'iframe' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 border border-[var(--accent)] bg-[var(--bg-panel)] px-2.5 py-1 font-medium text-[var(--accent)] hover:bg-[var(--bg-elevated)] whitespace-nowrap"
+              >
+                <span>{dict.openInNewTab}</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setFsaNotice(null)}
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              aria-label={dict.close}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 3-Pane Layout + Collapsible Control Panel with Draggable Column Resizers */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <CategoryPane
+          width={paneWidths.left}
+          dict={dict}
+          categories={orderedCategories}
+          selectedCategory={selectedCategory}
+          checkedCategories={checkedCategories}
+          onSelectCategory={handleSelectCategory}
+          onToggleCheckCategory={handleToggleCheckCategory}
+          onToggleCheckAllCategories={handleToggleCheckAllCategories}
+          onClearCheckedCategories={() => setCheckedCategories([])}
+          onMoveCategories={handleMoveCategories}
+          onReorderCategory={handleReorderCategory}
+          onCreateCategory={handleCreateCategory}
+          onRenameCategory={handleRenameCategory}
+          onDeleteCategories={handleDeleteCategories}
+          onImportTextFilesToCategory={(categoryName, files) =>
+            importStandaloneFiles(files, categoryName)
+          }
+          itemsByCategory={itemsByCategory}
+          selectedItemId={selectedItemId}
+          sortItemsList={sortItemsList}
+          sortOption={sortOption}
+          settings={settings}
+          getItemMark={getItemMark}
+          onSelectItemFromTree={handleSelectItemFromTree}
+          disabled={!backend}
+        />
+
+        {/* Resizer 1: Left <-> Center (1px hairline + generous invisible hit area) */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={(e) => startResize('left', e)}
+          className="no-print relative w-px shrink-0 cursor-col-resize bg-[var(--border-main)] after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-[''] hover:bg-[var(--accent)] transition-colors"
+        />
+
+        <ItemListPane
+          width={paneWidths.center}
+          dict={dict}
+          categoryName={selectedCategory}
+          items={filteredAndSortedItems}
+          selectedItemId={selectedItemId}
+          checkedItemIds={checkedItemIds}
+          statusFilter={statusFilter}
+          sortOption={sortOption}
+          searchQuery={searchQuery}
+          onSelectItem={handleSelectItem}
+          onToggleCheckItem={handleToggleCheckItem}
+          onToggleCheckAll={handleToggleCheckAll}
+          onClearCheckedItems={() => setCheckedItemIds([])}
+          onMoveItems={handleMoveItems}
+          onDeleteItems={handleDeleteItems}
+          onRenameItemTitle={handleRenameItemTitle}
+          onChangeStatusFilter={setStatusFilter}
+          onChangeSort={setSortOption}
+          onCreateNewItem={openNewItemModal}
+          onImportTextFiles={(files) => importStandaloneFiles(files)}
+          settings={settings}
+          getItemMark={getItemMark}
+          onSetItemMark={handleSetItemMark}
+          onSetItemsMark={handleSetItemsMark}
+        />
+
+        {/* Resizer 2: Center <-> Editor */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={(e) => startResize('center', e)}
+          className="no-print relative w-px shrink-0 cursor-col-resize bg-[var(--border-main)] after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-[''] hover:bg-[var(--accent)] transition-colors"
+        />
+
+        <EditorPane
+          ref={editorRef}
+          dict={dict}
+          item={selectedItem}
+          categoryMedia={categoryMedia}
+          viewMode={viewMode}
+          settings={settings}
+          activeItemMark={selectedItem ? getItemMark(selectedItem) : null}
+          visualMarks={selectedItem ? getVisualMarks(selectedItem) : []}
+          onSetItemMark={handleSetItemMark}
+          onUpdateVisualMarks={handleUpdateVisualMarks}
+          onChangeViewMode={setViewMode}
+          onUpdateSettings={handleUpdateSettings}
+          onUpdateDraft={handleUpdateDraft}
+          onUploadMediaFiles={handleUploadMediaFiles}
+          onDeleteMediaAsset={handleDeleteMediaAsset}
+          resolveMediaUrl={resolveMediaUrl}
+          onOpenFolder={handleOpenLocalFolder}
+          onCreateNewItem={openNewItemModal}
+          onOpenStandaloneFile={handleOpenStandaloneFile}
+          onImportTextFiles={(files) => importStandaloneFiles(files)}
+          onOverwriteSave={handleOverwriteSave}
+          onSaveAs={handleSaveAs}
+          hasCategory={categories.length > 0}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onHistoryChange={handleHistoryChange}
+          onStatusNotify={setPanelStatusMsg}
+        />
+
+        {/* Resizer 3: Editor <-> ControlPanel (only when panel is open) */}
+        {settings.showControlPanel && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onPointerDown={(e) => startResize('panel', e)}
+            className="no-print relative w-px shrink-0 cursor-col-resize bg-[var(--border-main)] after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-[''] hover:bg-[var(--accent)] transition-colors"
+          />
+        )}
+
+        <ControlPanel
+          width={paneWidths.panel}
+          dict={dict}
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          charCount={charCount}
+          lineCount={lineCount}
+          statusMessage={panelStatusMsg}
+          hasActiveItem={Boolean(selectedItem)}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={() => editorRef.current?.undo()}
+          onRedo={() => editorRef.current?.redo()}
+          onTransformText={(mode) => editorRef.current?.transformText(mode)}
+          onCleanText={(mode) => editorRef.current?.cleanText(mode)}
+          onInsertDivider={(div) => editorRef.current?.insertDivider(div)}
+          onFindNext={(q) => editorRef.current?.findNext(q) ?? false}
+          onReplaceOne={(f, r) => editorRef.current?.replaceOne(f, r) ?? false}
+          onReplaceAll={(f, r) => editorRef.current?.replaceAll(f, r) ?? 0}
+          backupBusy={backupBusy}
+          onExportBackup={() => void handleExportBackup()}
+          onImportBackup={handleTriggerImportBackup}
+        />
+        </div>
+      </div>
+
+      {/* New Idea Creation Modal */}
+      {showNewModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setShowNewModal(false)}
+        >
+          <form
+            onSubmit={handleConfirmCreateItem}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md border border-[var(--border-strong)] bg-[var(--bg-panel)] p-6"
+          >
+            <div className="mb-5 flex items-center justify-between border-b border-[var(--border-main)] pb-3">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                {dict.modalTitle}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowNewModal(false)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                  {dict.modalTitleLabel}
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder={dict.modalTitlePlaceholder}
+                  className="w-full border border-[var(--border-main)] bg-[var(--bg-input)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                    {dict.modalCategoryLabel}
+                  </label>
+                  <select
+                    value={newTargetCategory}
+                    onChange={(e) => setNewTargetCategory(e.target.value)}
+                    className="w-full border border-[var(--border-main)] bg-[var(--bg-input)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    {orderedCategories.length === 0 ? (
+                      <option value="未整理">{dict.modalAutoCategory}</option>
+                    ) : (
+                      orderedCategories.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                    {dict.modalFormatLabel}
+                  </label>
+                  <select
+                    value={newExt}
+                    onChange={(e) =>
+                      setNewExt(e.target.value as SupportedExtension)
+                    }
+                    className="w-full border border-[var(--border-main)] bg-[var(--bg-input)] px-3 py-2 font-mono-tabular text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    <option value="md">Markdown (.md)</option>
+                    <option value="txt">Text (.txt)</option>
+                    <option value="json">JSON (.json)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowNewModal(false)}
+                className="border border-[var(--border-main)] px-4 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                {dict.cancelBtn}
+              </button>
+              <button
+                type="submit"
+                className="bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] transition-colors"
+              >
+                {dict.modalSubmit}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Save As Modal (.txt default with YYYYMMDD_HHMM_- prefix, switchable to .md/.json) */}
+      {showSaveAsModal && selectedItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setShowSaveAsModal(false)}
+        >
+          <form
+            onSubmit={handleConfirmSaveAs}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md border border-[var(--border-strong)] bg-[var(--bg-panel)] p-6"
+          >
+            <div className="mb-5 flex items-center justify-between border-b border-[var(--border-main)] pb-3">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                {dict.saveAsModalTitle}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSaveAsModal(false)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                  {dict.saveAsFormatLabel}
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { ext: 'txt', label: '.txt (Text)' },
+                      { ext: 'md', label: '.md (Markdown)' },
+                      { ext: 'json', label: '.json (JSON)' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = saveAsExt === opt.ext;
+                    return (
+                      <button
+                        key={opt.ext}
+                        type="button"
+                        onClick={() => {
+                          setSaveAsExt(opt.ext);
+                          setSaveAsFileName(
+                            buildSaveAsFileName(
+                              selectedItem.title,
+                              opt.ext,
+                              saveAsTimestamp
+                            )
+                          );
+                        }}
+                        className={`border py-2 font-mono-tabular text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                            : 'border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={saveAsTimestamp}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSaveAsTimestamp(checked);
+                    setSaveAsFileName(
+                      buildSaveAsFileName(
+                        selectedItem.title,
+                        saveAsExt,
+                        checked
+                      )
+                    );
+                  }}
+                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                />
+                <span>{dict.saveAsTimestampLabel}</span>
+              </label>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                  {dict.saveAsFilenameLabel}
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={saveAsFileName}
+                  onChange={(e) => setSaveAsFileName(e.target.value)}
+                  className="w-full border border-[var(--border-main)] bg-[var(--bg-input)] px-3 py-2 font-mono-tabular text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              {saveAsExt === 'txt' && (
+                <p className="border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {dict.saveAsTxtHint}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSaveAsModal(false)}
+                className="border border-[var(--border-main)] px-4 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                {dict.cancelBtn}
+              </button>
+              <button
+                type="submit"
+                className="bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] transition-colors"
+              >
+                {dict.saveAsSubmit}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Backup Compare & Diff-Merge Modal */}
+      {backupDiffReport && (
+        <BackupCompareModal
+          dict={dict}
+          report={backupDiffReport}
+          executing={backupImporting}
+          onCancel={() => setBackupDiffReport(null)}
+          onExecuteImport={handleExecuteBackupImport}
+        />
+      )}
+    </div>
+  );
+}

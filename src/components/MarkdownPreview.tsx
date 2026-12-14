@@ -1,0 +1,829 @@
+import React, { useEffect, useState } from 'react';
+import { Check, ExternalLink, Film, Image as ImageIcon, Square } from 'lucide-react';
+import {
+  EditorFontFamily,
+  SupportedExtension,
+  VisualTextMark,
+  WritingDirection,
+} from '../types/workspace';
+import {
+  detectStandaloneMediaUrl,
+  extractYouTubeId,
+  isVideoPath,
+} from '../lib/markdown';
+import { buildVisualSegments } from '../lib/visualMarks';
+import { UiDictionary } from '../lib/i18n';
+
+interface MarkdownPreviewProps {
+  content: string;
+  extension: SupportedExtension;
+  categoryName: string;
+  whiteboardMode: boolean;
+  fontSize: number;
+  fontWeight?: number;
+  lineHeight: number;
+  fontFamily: EditorFontFamily;
+  writingDirection?: WritingDirection;
+  visualMarks?: VisualTextMark[];
+  dict: UiDictionary;
+  resolveMediaUrl: (
+    categoryName: string,
+    relativePath: string
+  ) => Promise<string | null>;
+  onToggleChecklistLine?: (lineIndex: number) => void;
+  onExpandMedia?: (src: string, kind: 'image' | 'video', caption: string) => void;
+}
+
+interface MediaBlockProps {
+  src: string;
+  alt: string;
+  categoryName: string;
+  whiteboardMode: boolean;
+  dict: UiDictionary;
+  resolveMediaUrl: (
+    categoryName: string,
+    relativePath: string
+  ) => Promise<string | null>;
+  onExpandMedia?: (src: string, kind: 'image' | 'video', caption: string) => void;
+}
+
+const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
+  src,
+  alt,
+  categoryName,
+  whiteboardMode,
+  dict,
+  resolveMediaUrl,
+  onExpandMedia,
+}) => {
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errored, setErrored] = useState(false);
+
+  const isLocalAsset =
+    src.startsWith('assets/') || src.startsWith('./assets/');
+  const isVideo = isVideoPath(src);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setErrored(false);
+
+    if (isLocalAsset) {
+      resolveMediaUrl(categoryName, src)
+        .then((url) => {
+          if (!active) return;
+          setResolvedUrl(url);
+          if (!url) setErrored(true);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          setErrored(true);
+          setLoading(false);
+        });
+    } else {
+      setResolvedUrl(src);
+      setLoading(false);
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [src, categoryName, isLocalAsset, resolveMediaUrl]);
+
+  const isExternalHttp =
+    src.startsWith('https://') || src.startsWith('http://');
+
+  const frameBorder = whiteboardMode
+    ? 'border-[#CBD5E1] bg-[#F8FAFC]'
+    : 'border-[var(--border-main)] bg-[var(--bg-surface)]';
+  const captionText = whiteboardMode ? 'text-[#475569]' : 'text-[var(--text-secondary)]';
+  const borderSep = whiteboardMode ? 'border-[#CBD5E1]' : 'border-[var(--border-main)]';
+
+  if (loading) {
+    return (
+      <div className={`my-3 flex h-44 items-center justify-center border ${frameBorder} text-xs ${captionText}`}>
+        {dict.loadingMedia}
+      </div>
+    );
+  }
+
+  if (errored || !resolvedUrl) {
+    return (
+      <div className={`my-3 flex items-center gap-2 border ${frameBorder} px-3 py-2.5 text-xs ${captionText}`}>
+        {isVideo ? (
+          <Film className="h-4 w-4 shrink-0" />
+        ) : (
+          <ImageIcon className="h-4 w-4 shrink-0" />
+        )}
+        <span className="min-w-0 flex-1 truncate font-mono-tabular">{src}</span>
+        {isExternalHttp && (
+          <a
+            href={src}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--accent)] hover:underline whitespace-nowrap"
+          >
+            <span>{dict.openExternalUrl}</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        )}
+        <span className="shrink-0 opacity-70">{dict.mediaNotFound}</span>
+      </div>
+    );
+  }
+
+  if (isVideo) {
+    return (
+      <figure
+        style={{ writingMode: 'horizontal-tb' }}
+        className={`my-3 max-w-full overflow-hidden border ${frameBorder}`}
+      >
+        <video
+          src={resolvedUrl}
+          controls
+          playsInline
+          preload="metadata"
+          className="max-h-80 w-full bg-black object-contain"
+          onError={() => setErrored(true)}
+        />
+        <figcaption className={`flex items-center justify-between gap-2 border-t ${borderSep} px-3 py-1.5 text-[11px] ${captionText}`}>
+          <span className="min-w-0 flex-1 truncate font-mono-tabular">{alt || src}</span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            {isExternalHttp && (
+              <a
+                href={src}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] whitespace-nowrap"
+              >
+                <span>{dict.openExternalUrl}</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+            {onExpandMedia && (
+              <button
+                type="button"
+                onClick={() => onExpandMedia(resolvedUrl, 'video', alt || src)}
+                className="shrink-0 font-medium text-[#D97706] hover:text-[#F59E0B] whitespace-nowrap"
+              >
+                {dict.enlarge}
+              </button>
+            )}
+          </div>
+        </figcaption>
+      </figure>
+    );
+  }
+
+  return (
+    <figure
+      style={{ writingMode: 'horizontal-tb' }}
+      className={`my-3 max-w-full overflow-hidden border ${frameBorder}`}
+    >
+      <button
+        type="button"
+        onClick={() => onExpandMedia?.(resolvedUrl, 'image', alt || src)}
+        className="block w-full cursor-zoom-in text-left"
+      >
+        <img
+          src={resolvedUrl}
+          alt={alt || src}
+          referrerPolicy="no-referrer"
+          className="max-h-80 w-full bg-black/5 object-contain"
+          onError={() => setErrored(true)}
+        />
+      </button>
+      <figcaption className={`flex items-center justify-between gap-2 border-t ${borderSep} px-3 py-1.5 text-[11px] ${captionText}`}>
+        <span className="min-w-0 flex-1 truncate font-mono-tabular">{alt || src}</span>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {isExternalHttp && (
+            <a
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] whitespace-nowrap"
+            >
+              <span>{dict.openExternalUrl}</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+          {onExpandMedia && (
+            <button
+              type="button"
+              onClick={() => onExpandMedia(resolvedUrl, 'image', alt || src)}
+              className="shrink-0 font-medium text-[#D97706] hover:text-[#F59E0B] whitespace-nowrap"
+            >
+              {dict.enlarge}
+            </button>
+          )}
+        </div>
+      </figcaption>
+    </figure>
+  );
+};
+
+const YouTubeEmbedRenderer: React.FC<{
+  videoId: string;
+  url: string;
+  alt?: string;
+  whiteboardMode: boolean;
+  dict: UiDictionary;
+}> = ({ videoId, url, alt, whiteboardMode, dict }) => {
+  const frameBorder = whiteboardMode
+    ? 'border-[#CBD5E1] bg-[#F8FAFC]'
+    : 'border-[var(--border-main)] bg-[var(--bg-surface)]';
+  const captionText = whiteboardMode ? 'text-[#475569]' : 'text-[var(--text-secondary)]';
+  const borderSep = whiteboardMode ? 'border-[#CBD5E1]' : 'border-[var(--border-main)]';
+
+  return (
+    <figure
+      style={{ writingMode: 'horizontal-tb' }}
+      className={`my-3 max-w-full overflow-hidden border ${frameBorder}`}
+    >
+      <div className="relative aspect-video w-full bg-black">
+        <iframe
+          src={`https://www.youtube.com/embed/${videoId}?rel=0`}
+          title={alt || `YouTube (${videoId})`}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+          className="h-full w-full border-0"
+        />
+      </div>
+      <figcaption className={`flex items-center justify-between gap-2 border-t ${borderSep} px-3 py-1.5 text-[11px] ${captionText}`}>
+        <span className="min-w-0 flex-1 truncate font-mono-tabular">
+          {alt || url}
+        </span>
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex shrink-0 items-center gap-1 font-medium text-[#D97706] hover:text-[#F59E0B] whitespace-nowrap"
+        >
+          <span>{dict.openExternalUrl}</span>
+          <ExternalLink className="h-3 w-3" />
+        </a>
+      </figcaption>
+    </figure>
+  );
+};
+
+function renderInline(text: string, whiteboardMode: boolean): React.ReactNode[] {
+  const tokens: React.ReactNode[] = [];
+  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(([^)]+)\))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const raw = match[0];
+    if (raw.startsWith('`') && raw.endsWith('`')) {
+      tokens.push(
+        <code
+          key={`c-${keyIdx++}`}
+          className={`border px-1.5 py-0.5 font-mono-tabular text-[0.85em] ${
+            whiteboardMode
+              ? 'border-[#CBD5E1] bg-[#F1F5F9] text-[#0F172A]'
+              : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+          }`}
+        >
+          {raw.slice(1, -1)}
+        </code>
+      );
+    } else if (raw.startsWith('**') && raw.endsWith('**')) {
+      tokens.push(
+        <strong
+          key={`b-${keyIdx++}`}
+          className={`font-semibold ${
+            whiteboardMode ? 'text-black' : 'text-[var(--text-primary)]'
+          }`}
+        >
+          {raw.slice(2, -2)}
+        </strong>
+      );
+    } else if (raw.startsWith('*') && raw.endsWith('*')) {
+      tokens.push(
+        <em key={`i-${keyIdx++}`} className="italic">
+          {raw.slice(1, -1)}
+        </em>
+      );
+    } else if (raw.startsWith('[')) {
+      const linkMatch = raw.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (linkMatch) {
+        const label = linkMatch[1];
+        const url = linkMatch[2].trim();
+        const isSafeExternal =
+          url.startsWith('https://') ||
+          url.startsWith('http://') ||
+          url.startsWith('mailto:');
+        if (isSafeExternal) {
+          tokens.push(
+            <a
+              key={`a-${keyIdx++}`}
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`underline underline-offset-2 transition-colors ${
+                whiteboardMode
+                  ? 'text-[#0F172A] decoration-[#64748B] hover:text-[#B45309]'
+                  : 'text-[var(--text-primary)] decoration-[var(--text-muted)] hover:text-[var(--accent)]'
+              }`}
+            >
+              {label}
+            </a>
+          );
+        } else {
+          tokens.push(
+            <span key={`s-${keyIdx++}`} className="font-mono-tabular opacity-75">
+              {label} ({url})
+            </span>
+          );
+        }
+      } else {
+        tokens.push(raw);
+      }
+    }
+    lastIndex = match.index + raw.length;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+
+  return tokens;
+}
+
+export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
+  content,
+  extension,
+  categoryName,
+  whiteboardMode,
+  fontSize,
+  fontWeight = 400,
+  lineHeight,
+  fontFamily,
+  writingDirection = 'horizontal',
+  visualMarks = [],
+  dict,
+  resolveMediaUrl,
+  onToggleChecklistLine,
+  onExpandMedia,
+}) => {
+  const isVertical = writingDirection === 'vertical';
+  const fontClass =
+    fontFamily === 'mono'
+      ? 'font-mono-tabular'
+      : fontFamily === 'serif'
+      ? 'font-serif-jp'
+      : '';
+  const bodyColor = whiteboardMode ? 'text-[#111827]' : 'text-[var(--text-primary)]';
+  const mutedColor = whiteboardMode ? 'text-[#64748B]' : 'text-[var(--text-muted)]';
+  const borderClass = whiteboardMode ? 'border-[#CBD5E1]' : 'border-[var(--border-main)]';
+  const codeBoxClass = whiteboardMode
+    ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#0F172A]'
+    : 'border-[var(--border-main)] bg-[var(--bg-code)] text-[var(--text-primary)]';
+
+  const textStyle: React.CSSProperties = {
+    fontSize: `${fontSize}px`,
+    fontWeight,
+    lineHeight,
+    writingMode: isVertical ? 'vertical-rl' : undefined,
+    textOrientation: isVertical ? 'mixed' : undefined,
+  };
+
+  if (extension === 'json') {
+    let formatted = content;
+    let valid = true;
+    try {
+      formatted = JSON.stringify(JSON.parse(content), null, 2);
+    } catch {
+      valid = false;
+    }
+    return (
+      <div className={`space-y-3 ${isVertical ? 'h-full' : ''} ${fontClass}`} style={textStyle}>
+        {!valid && (
+          <div className="border border-[#D97706]/50 bg-[#D97706]/10 px-3 py-2 text-xs text-[#D97706]">
+            JSON構文が未完成のため、編集中の生テキストを表示しています。
+          </div>
+        )}
+        <pre className={`overflow-x-auto border p-4 font-mono-tabular text-[0.9em] ${codeBoxClass}`}>
+          {formatted}
+        </pre>
+      </div>
+    );
+  }
+
+  if (extension === 'txt') {
+    if (!content) {
+      return (
+        <pre
+          className={`whitespace-pre-wrap break-words ${isVertical ? 'h-full' : ''} ${fontClass} ${bodyColor}`}
+          style={textStyle}
+        >
+          内容がまだありません。
+        </pre>
+      );
+    }
+
+    const txtLines = content.split('\n');
+    const txtNodes: React.ReactNode[] = [];
+    let textBuffer: string[] = [];
+    let bufferStartOffset = 0;
+    let currentOffset = 0;
+
+    const flushTextBuffer = (keySuffix: number) => {
+      if (textBuffer.length === 0) return;
+      const joined = textBuffer.join('\n');
+      const bufferEndOffset = bufferStartOffset + joined.length;
+      const localMarks = visualMarks
+        .filter((m) => m.end > bufferStartOffset && m.start < bufferEndOffset)
+        .map((m) => ({
+          ...m,
+          start: Math.max(0, m.start - bufferStartOffset),
+          end: Math.min(joined.length, m.end - bufferStartOffset),
+        }));
+      const segments = buildVisualSegments(joined, localMarks);
+      const largePx = Math.round(fontSize * 1.35);
+
+      txtNodes.push(
+        <pre
+          key={`txt-${keySuffix}`}
+          className={`whitespace-pre-wrap break-words ${fontClass} ${bodyColor}`}
+          style={textStyle}
+        >
+          {segments.map((seg, segIdx) =>
+            !seg.bold && !seg.large ? (
+              <React.Fragment key={segIdx}>{seg.text}</React.Fragment>
+            ) : (
+              <span
+                key={segIdx}
+                style={{
+                  fontWeight: seg.bold ? 700 : undefined,
+                  fontSize: seg.large ? `${largePx}px` : undefined,
+                }}
+              >
+                {seg.text}
+              </span>
+            )
+          )}
+        </pre>
+      );
+      textBuffer = [];
+    };
+
+    txtLines.forEach((line, idx) => {
+      const cleanLine = line.replace(/\r$/, '');
+      const mdMediaMatch = cleanLine.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+      if (mdMediaMatch) {
+        flushTextBuffer(idx);
+        const mediaAlt = mdMediaMatch[1];
+        const mediaSrc = mdMediaMatch[2].trim();
+        const ytId = extractYouTubeId(mediaSrc);
+        if (ytId) {
+          txtNodes.push(
+            <YouTubeEmbedRenderer
+              key={`txt-yt-${idx}`}
+              videoId={ytId}
+              url={mediaSrc}
+              alt={mediaAlt}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
+          );
+        } else {
+          txtNodes.push(
+            <LocalMediaRenderer
+              key={`txt-media-${idx}`}
+              alt={mediaAlt}
+              src={mediaSrc}
+              categoryName={categoryName}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+              resolveMediaUrl={resolveMediaUrl}
+              onExpandMedia={onExpandMedia}
+            />
+          );
+        }
+        currentOffset += line.length + 1;
+        return;
+      }
+
+      const standalone = detectStandaloneMediaUrl(cleanLine);
+      if (standalone) {
+        flushTextBuffer(idx);
+        if (standalone.kind === 'youtube') {
+          txtNodes.push(
+            <YouTubeEmbedRenderer
+              key={`txt-yt-url-${idx}`}
+              videoId={standalone.videoId}
+              url={standalone.url}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
+          );
+        } else {
+          txtNodes.push(
+            <LocalMediaRenderer
+              key={`txt-url-${idx}`}
+              alt=""
+              src={standalone.url}
+              categoryName={categoryName}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+              resolveMediaUrl={resolveMediaUrl}
+              onExpandMedia={onExpandMedia}
+            />
+          );
+        }
+        currentOffset += line.length + 1;
+        return;
+      }
+
+      if (textBuffer.length === 0) {
+        bufferStartOffset = currentOffset;
+      }
+      textBuffer.push(line);
+      currentOffset += line.length + 1;
+    });
+
+    flushTextBuffer(txtLines.length);
+
+    return (
+      <div
+        className={`space-y-1 ${isVertical ? 'h-full' : ''} ${fontClass}`}
+        style={textStyle}
+      >
+        {txtNodes}
+      </div>
+    );
+  }
+
+  const lines = content.split(/\r?\n/);
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (line.trimStart().startsWith('```')) {
+      const lang = line.trim().slice(3).trim();
+      const codeLines: string[] = [];
+      const startIdx = i;
+      i++;
+      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      i++;
+      elements.push(
+        <div key={`code-${startIdx}`} className={`my-3 overflow-hidden border ${codeBoxClass}`}>
+          {lang && (
+            <div className={`border-b ${borderClass} px-3 py-1 font-mono-tabular text-[11px] ${mutedColor}`}>
+              {lang}
+            </div>
+          )}
+          <pre className="overflow-x-auto p-3.5 font-mono-tabular text-[0.88em] leading-relaxed">
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        </div>
+      );
+      continue;
+    }
+
+    const mediaMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (mediaMatch) {
+      const mediaAlt = mediaMatch[1];
+      const mediaSrc = mediaMatch[2].trim();
+      const ytId = extractYouTubeId(mediaSrc);
+      if (ytId) {
+        elements.push(
+          <YouTubeEmbedRenderer
+            key={`yt-md-${i}`}
+            videoId={ytId}
+            url={mediaSrc}
+            alt={mediaAlt}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+          />
+        );
+      } else {
+        elements.push(
+          <LocalMediaRenderer
+            key={`media-${i}`}
+            alt={mediaAlt}
+            src={mediaSrc}
+            categoryName={categoryName}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+            resolveMediaUrl={resolveMediaUrl}
+            onExpandMedia={onExpandMedia}
+          />
+        );
+      }
+      i++;
+      continue;
+    }
+
+    const standaloneMedia = detectStandaloneMediaUrl(line);
+    if (standaloneMedia) {
+      if (standaloneMedia.kind === 'youtube') {
+        elements.push(
+          <YouTubeEmbedRenderer
+            key={`yt-url-${i}`}
+            videoId={standaloneMedia.videoId}
+            url={standaloneMedia.url}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+          />
+        );
+      } else {
+        elements.push(
+          <LocalMediaRenderer
+            key={`url-media-${i}`}
+            alt=""
+            src={standaloneMedia.url}
+            categoryName={categoryName}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+            resolveMediaUrl={resolveMediaUrl}
+            onExpandMedia={onExpandMedia}
+          />
+        );
+      }
+      i++;
+      continue;
+    }
+
+    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const text = hMatch[2];
+      const cls =
+        level === 1
+          ? `mt-4 mb-2 border-b ${borderClass} pb-1.5 text-[1.3em] font-bold ${bodyColor}`
+          : level === 2
+          ? `mt-3.5 mb-1.5 text-[1.12em] font-semibold ${bodyColor}`
+          : `mt-3 mb-1 text-[1em] font-semibold ${bodyColor}`;
+      elements.push(
+        <div key={`h-${i}`} className={cls}>
+          {renderInline(text, whiteboardMode)}
+        </div>
+      );
+      i++;
+      continue;
+    }
+
+    if (/^---+$/.test(line.trim())) {
+      elements.push(<hr key={`hr-${i}`} className={`my-4 ${borderClass}`} />);
+      i++;
+      continue;
+    }
+
+    if (line.startsWith('> ')) {
+      const quoteLines: string[] = [];
+      const startIdx = i;
+      while (i < lines.length && lines[i].startsWith('> ')) {
+        quoteLines.push(lines[i].slice(2));
+        i++;
+      }
+      elements.push(
+        <blockquote
+          key={`bq-${startIdx}`}
+          className={`my-3 border px-4 py-2.5 ${
+            whiteboardMode
+              ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]'
+              : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+          }`}
+        >
+          {quoteLines.map((q, idx) => (
+            <p key={idx}>{renderInline(q, whiteboardMode)}</p>
+          ))}
+        </blockquote>
+      );
+      continue;
+    }
+
+    const checkMatch = line.match(/^(\s*)[-*]\s+\[([ xX])\]\s+(.*)$/);
+    if (checkMatch) {
+      const lineIdx = i;
+      const checked = checkMatch[2].toLowerCase() === 'x';
+      const label = checkMatch[3];
+      elements.push(
+        <button
+          key={`chk-${lineIdx}`}
+          type="button"
+          onClick={() => onToggleChecklistLine?.(lineIdx)}
+          className={`my-1 flex w-full items-start gap-2.5 px-1 py-1 text-left transition-colors ${
+            whiteboardMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[var(--bg-hover)]'
+          }`}
+        >
+          <span
+            className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center border ${
+              checked
+                ? 'border-[#D97706] bg-[#D97706] text-[#090B0E]'
+                : whiteboardMode
+                ? 'border-[#64748B] bg-white text-transparent'
+                : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+            }`}
+          >
+            {checked ? (
+              <Check className="h-3 w-3 stroke-[2.5]" />
+            ) : (
+              <Square className="h-3 w-3 opacity-0" />
+            )}
+          </span>
+          <span
+            className={
+              checked ? `${mutedColor} line-through` : bodyColor
+            }
+          >
+            {renderInline(label, whiteboardMode)}
+          </span>
+        </button>
+      );
+      i++;
+      continue;
+    }
+
+    const ulMatch = line.match(/^(\s*)[-*]\s+(.+)$/);
+    if (ulMatch) {
+      const startIdx = i;
+      const listItems: string[] = [];
+      while (i < lines.length) {
+        const m = lines[i].match(/^(\s*)[-*]\s+(.+)$/);
+        if (!m || /^(\s*)[-*]\s+\[[ xX]\]/.test(lines[i])) break;
+        listItems.push(m[2]);
+        i++;
+      }
+      elements.push(
+        <ul
+          key={`ul-${startIdx}`}
+          className={`my-2 space-y-1 pl-5 list-disc ${bodyColor}`}
+        >
+          {listItems.map((itemText, idx) => (
+            <li key={idx}>{renderInline(itemText, whiteboardMode)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+    if (olMatch) {
+      const startIdx = i;
+      const listItems: string[] = [];
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*\d+\.\s+(.+)$/);
+        if (!m) break;
+        listItems.push(m[1]);
+        i++;
+      }
+      elements.push(
+        <ol
+          key={`ol-${startIdx}`}
+          className={`my-2 space-y-1 pl-5 list-decimal ${bodyColor}`}
+        >
+          {listItems.map((itemText, idx) => (
+            <li key={idx}>{renderInline(itemText, whiteboardMode)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    if (!line.trim()) {
+      elements.push(<div key={`sp-${i}`} className="h-2.5" />);
+      i++;
+      continue;
+    }
+
+    elements.push(
+      <p key={`p-${i}`} className={`my-1 ${bodyColor}`}>
+        {renderInline(line, whiteboardMode)}
+      </p>
+    );
+    i++;
+  }
+
+  if (elements.length === 0) {
+    return (
+      <p className={`text-sm ${isVertical ? 'h-full' : ''} ${mutedColor}`} style={textStyle}>
+        エディタに入力するか、画像・動画をドラッグ＆ドロップしてください。
+      </p>
+    );
+  }
+
+  return (
+    <div
+      className={`space-y-0.5 ${isVertical ? 'h-full' : ''} ${fontClass}`}
+      style={textStyle}
+    >
+      {elements}
+    </div>
+  );
+};

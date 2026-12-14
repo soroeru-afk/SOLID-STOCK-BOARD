@@ -1,0 +1,891 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Bookmark,
+  Check,
+  ChevronsDown,
+  ChevronsUp,
+  FileText,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  EditorSettings,
+  ItemStatus,
+  MarkId,
+  MoveDirection,
+  SortOption,
+  WorkspaceItem,
+} from '../types/workspace';
+import { UiDictionary } from '../lib/i18n';
+import {
+  getMarkLabel,
+  MARK_DEFINITIONS,
+  MarkIcon,
+  resolveMarkStyle,
+} from '../lib/marks';
+
+interface ItemListPaneProps {
+  width: number;
+  dict: UiDictionary;
+  categoryName: string | null;
+  items: WorkspaceItem[];
+  selectedItemId: string | null;
+  checkedItemIds: string[];
+  statusFilter: ItemStatus | 'すべて';
+  sortOption: SortOption;
+  searchQuery: string;
+  onSelectItem: (item: WorkspaceItem) => void;
+  onToggleCheckItem: (itemId: string, shiftKey: boolean) => void;
+  onToggleCheckAll: () => void;
+  onClearCheckedItems: () => void;
+  onMoveItems: (direction: MoveDirection) => void;
+  onDeleteItems: (items: WorkspaceItem[]) => Promise<void>;
+  onRenameItemTitle: (item: WorkspaceItem, newTitle: string) => Promise<void>;
+  onChangeStatusFilter: (status: ItemStatus | 'すべて') => void;
+  onChangeSort: (sort: SortOption) => void;
+  onCreateNewItem: () => void;
+  onImportTextFiles: (files: File[]) => Promise<void>;
+  settings: Pick<EditorSettings, 'lang' | 'markColors' | 'markMono'>;
+  getItemMark: (item: WorkspaceItem) => MarkId | null;
+  onSetItemMark: (item: WorkspaceItem, markId: MarkId | null) => void;
+  onSetItemsMark: (items: WorkspaceItem[], markId: MarkId | null) => void;
+}
+
+function formatDateTime(ts: number): string {
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${min}`;
+}
+
+function getStatusTextClass(status: ItemStatus): string {
+  switch (status) {
+    case '作業中':
+      return 'text-[var(--accent)]';
+    case '完了':
+      return 'text-[#16A34A]';
+    case '未着手':
+    default:
+      return 'text-[var(--text-muted)]';
+  }
+}
+
+const FILTER_TABS: Array<ItemStatus | 'すべて'> = [
+  'すべて',
+  '未着手',
+  '作業中',
+  '完了',
+];
+
+function hasFileTransfer(e: React.DragEvent): boolean {
+  return Array.from(e.dataTransfer.types || []).includes('Files');
+}
+
+export const ItemListPane: React.FC<ItemListPaneProps> = ({
+  width,
+  dict,
+  categoryName,
+  items,
+  selectedItemId,
+  checkedItemIds,
+  statusFilter,
+  sortOption,
+  searchQuery,
+  onSelectItem,
+  onToggleCheckItem,
+  onToggleCheckAll,
+  onClearCheckedItems,
+  onMoveItems,
+  onDeleteItems,
+  onRenameItemTitle,
+  onChangeStatusFilter,
+  onChangeSort,
+  onCreateNewItem,
+  onImportTextFiles,
+  settings,
+  getItemMark,
+  onSetItemMark,
+  onSetItemsMark,
+}) => {
+  const [selectMode, setSelectMode] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [markMenuItemId, setMarkMenuItemId] = useState<string | null>(null);
+  const [batchMarkMenuOpen, setBatchMarkMenuOpen] = useState(false);
+  const dragCounterRef = useRef(0);
+  const markPopoverRef = useRef<HTMLDivElement | null>(null);
+  const batchMarkPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!markMenuItemId) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        markPopoverRef.current &&
+        !markPopoverRef.current.contains(e.target as Node)
+      ) {
+        setMarkMenuItemId(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [markMenuItemId]);
+
+  useEffect(() => {
+    if (!batchMarkMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        batchMarkPopoverRef.current &&
+        !batchMarkPopoverRef.current.contains(e.target as Node)
+      ) {
+        setBatchMarkMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [batchMarkMenuOpen]);
+
+  const checkedSet = new Set(checkedItemIds);
+  const checkedVisibleItems = items.filter((it) => checkedSet.has(it.id));
+  const allVisibleChecked =
+    items.length > 0 && checkedVisibleItems.length === items.length;
+  const someVisibleChecked = checkedVisibleItems.length > 0;
+  const hasMovableTarget =
+    items.length > 1 &&
+    (someVisibleChecked ||
+      (selectedItemId !== null && items.some((it) => it.id === selectedItemId)));
+
+  const activeItem =
+    selectedItemId !== null
+      ? items.find((it) => it.id === selectedItemId) ?? null
+      : null;
+  const batchMarkTargets = someVisibleChecked
+    ? checkedVisibleItems
+    : activeItem
+    ? [activeItem]
+    : [];
+  const commonBatchMark: MarkId | null = (() => {
+    if (batchMarkTargets.length === 0) return null;
+    const first = getItemMark(batchMarkTargets[0]);
+    if (!first) return null;
+    return batchMarkTargets.every((it) => getItemMark(it) === first)
+      ? first
+      : null;
+  })();
+  const commonBatchMarkStyle = commonBatchMark
+    ? resolveMarkStyle(commonBatchMark, settings)
+    : null;
+  const anyBatchTargetHasMark = batchMarkTargets.some(
+    (it) => getItemMark(it) !== null
+  );
+
+  const toggleSelectMode = () => {
+    setConfirmBatchDelete(false);
+    setConfirmDeleteId(null);
+    setEditingItemId(null);
+    setMarkMenuItemId(null);
+    setBatchMarkMenuOpen(false);
+    if (selectMode) {
+      setSelectMode(false);
+      onClearCheckedItems();
+    } else {
+      setSelectMode(true);
+    }
+  };
+
+  const startEditingTitle = (item: WorkspaceItem) => {
+    setConfirmDeleteId(null);
+    setEditingItemId(item.id);
+    setEditingTitle(item.title);
+  };
+
+  const commitTitleEdit = async (item: WorkspaceItem) => {
+    const trimmed = editingTitle.trim();
+    setEditingItemId(null);
+    if (!trimmed || trimmed === item.title) return;
+    await onRenameItemTitle(item, trimmed);
+  };
+
+  return (
+    <section
+      style={{ width: `${width}px` }}
+      className="relative flex h-full shrink-0 flex-col bg-[var(--bg-panel)]"
+      onDragEnter={(e) => {
+        if (!hasFileTransfer(e)) return;
+        e.preventDefault();
+        dragCounterRef.current += 1;
+        setIsDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasFileTransfer(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={(e) => {
+        if (!hasFileTransfer(e)) return;
+        dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+        if (dragCounterRef.current === 0) {
+          setIsDraggingFiles(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!hasFileTransfer(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dragCounterRef.current = 0;
+        setIsDraggingFiles(false);
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0) {
+          void onImportTextFiles(files);
+        }
+      }}
+    >
+      {isDraggingFiles && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-[var(--accent)] bg-[var(--bg-app)]/90 p-4">
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-panel)] px-4 py-3 text-center">
+            <p className="text-xs font-semibold text-[var(--text-primary)]">
+              {dict.dropTextFilesTitle}
+            </p>
+            <p className="mt-1 font-mono-tabular text-[11px] text-[var(--accent)]">
+              {dict.dropTargetCategoryPrefix}: {categoryName || '未整理'}
+            </p>
+            <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+              {dict.dropTextFilesHint}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Row 1: Category Header + Sort + New Button (h-11 = 44px aligned across all panes) */}
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-strong)] px-3.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">
+            {categoryName || dict.unselected}
+          </h2>
+          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+            ({items.length})
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex items-center gap-1">
+            <ArrowUpDown className="pointer-events-none h-3 w-3 text-[var(--text-muted)]" />
+            <select
+              aria-label={dict.sortAria}
+              value={sortOption}
+              onChange={(e) => onChangeSort(e.target.value as SortOption)}
+              className="cursor-pointer bg-transparent text-[11px] text-[var(--text-secondary)] focus:outline-none hover:text-[var(--text-primary)]"
+            >
+              <option value="manual" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortManual}
+              </option>
+              <option value="updated_desc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortUpdated}
+              </option>
+              <option value="title_asc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortTitle}
+              </option>
+              <option value="status_order" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortStatus}
+              </option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            disabled={!categoryName}
+            onClick={onCreateNewItem}
+            title={dict.newFileInCatTitle}
+            className="flex h-7 w-7 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Interactive Status Filter Bar (h-9 = 36px aligned with EditorPane Row 2) */}
+      <div className="grid h-9 shrink-0 grid-cols-4 border-b border-[var(--border-strong)] bg-[var(--bg-panel)]">
+        {FILTER_TABS.map((tab) => {
+          const active = statusFilter === tab;
+          const label = tab === 'すべて' ? dict.filterAll : dict.statusMap[tab];
+          return (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => onChangeStatusFilter(tab)}
+              className={`flex h-full items-center justify-center text-[11px] font-medium transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-b-2 border-[var(--accent)] font-semibold'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Row 3: Select Mode / Reorder / Batch Delete Action Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={toggleSelectMode}
+            title={dict.selectModeTitle}
+            aria-pressed={selectMode}
+            className={`flex h-6 items-center gap-1 border px-2 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+              selectMode
+                ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <span>{dict.selectModeBtn}</span>
+          </button>
+
+          {selectMode && (
+            <button
+              type="button"
+              disabled={items.length === 0}
+              onClick={() => {
+                setConfirmBatchDelete(false);
+                onToggleCheckAll();
+              }}
+              title={dict.selectAllTitle}
+              className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <span
+                className={`flex h-3.5 w-3.5 items-center justify-center border transition-colors ${
+                  allVisibleChecked
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[#090B0E]'
+                    : someVisibleChecked
+                    ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--accent)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+                }`}
+              >
+                {allVisibleChecked ? (
+                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                ) : someVisibleChecked ? (
+                  <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
+                ) : null}
+              </span>
+              <span className="font-mono-tabular text-[11px]">
+                {checkedVisibleItems.length}/{items.length}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {confirmBatchDelete && someVisibleChecked ? (
+          <div className="flex items-center gap-1">
+            <span className="mr-0.5 font-mono-tabular text-[10px] text-[var(--text-secondary)]">
+              ({checkedVisibleItems.length})
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                await onDeleteItems(checkedVisibleItems);
+                setConfirmBatchDelete(false);
+              }}
+              className="bg-[#DC2626] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#EF4444] whitespace-nowrap"
+            >
+              {dict.deleteSelectedConfirm}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmBatchDelete(false)}
+              className="border border-[var(--border-main)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+            >
+              {dict.cancelBtn}
+            </button>
+          </div>
+        ) : (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              disabled={!hasMovableTarget}
+              onClick={() => onMoveItems('top')}
+              title={dict.moveTopTitle}
+              aria-label={dict.moveTopTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ChevronsUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!hasMovableTarget}
+              onClick={() => onMoveItems('up')}
+              title={dict.moveUpTitle}
+              aria-label={dict.moveUpTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ArrowUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!hasMovableTarget}
+              onClick={() => onMoveItems('down')}
+              title={dict.moveDownTitle}
+              aria-label={dict.moveDownTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ArrowDown className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!hasMovableTarget}
+              onClick={() => onMoveItems('bottom')}
+              title={dict.moveBottomTitle}
+              aria-label={dict.moveBottomTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ChevronsDown className="h-3 w-3" />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-[var(--border-main)]" />
+
+            <div ref={batchMarkPopoverRef} className="relative">
+              <button
+                type="button"
+                disabled={batchMarkTargets.length === 0}
+                onClick={() => {
+                  setConfirmBatchDelete(false);
+                  setMarkMenuItemId(null);
+                  setBatchMarkMenuOpen((v) => !v);
+                }}
+                title={dict.batchMarkTitle}
+                aria-label={dict.batchMarkTitle}
+                aria-expanded={batchMarkMenuOpen}
+                className={`flex h-6 w-6 items-center justify-center border transition-colors disabled:opacity-35 ${
+                  batchMarkMenuOpen || commonBatchMark
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {commonBatchMark && commonBatchMarkStyle ? (
+                  <MarkIcon
+                    id={commonBatchMark}
+                    className="h-3.5 w-3.5"
+                    color={commonBatchMarkStyle.color}
+                  />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5" />
+                )}
+              </button>
+
+              {batchMarkMenuOpen && batchMarkTargets.length > 0 && (
+                <div className="absolute right-0 top-full z-50 mt-1 w-52 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <span className="truncate">
+                      {dict.markCurrentPrefix}:{' '}
+                      {commonBatchMark
+                        ? getMarkLabel(commonBatchMark, settings.lang)
+                        : dict.markNone}
+                    </span>
+                    <span className="shrink-0 font-mono-tabular text-[var(--text-muted)]">
+                      {batchMarkTargets.length}
+                      {dict.batchMarkCountSuffix}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {MARK_DEFINITIONS.map((def) => {
+                      const style = resolveMarkStyle(def.id, settings);
+                      const label = getMarkLabel(def.id, settings.lang);
+                      const selected = commonBatchMark === def.id;
+                      return (
+                        <button
+                          key={def.id}
+                          type="button"
+                          title={label}
+                          aria-label={label}
+                          onClick={() => {
+                            onSetItemsMark(
+                              batchMarkTargets,
+                              selected ? null : def.id
+                            );
+                            setBatchMarkMenuOpen(false);
+                          }}
+                          className={`flex h-8 items-center justify-center transition-colors ${
+                            selected
+                              ? 'border-2 border-[var(--text-primary)] bg-[var(--bg-elevated)]'
+                              : 'border border-[var(--border-main)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <MarkIcon
+                            id={def.id}
+                            className="h-3.5 w-3.5"
+                            color={style.color}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!anyBatchTargetHasMark}
+                    onClick={() => {
+                      onSetItemsMark(batchMarkTargets, null);
+                      setBatchMarkMenuOpen(false);
+                    }}
+                    className="mt-1.5 flex w-full items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] py-1 text-[10px] font-medium text-[#DC2626] hover:border-[#DC2626] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>{dict.markClear}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!someVisibleChecked}
+              onClick={() => {
+                setBatchMarkMenuOpen(false);
+                setConfirmBatchDelete(true);
+              }}
+              title={dict.deleteSelectedTitle}
+              aria-label={dict.deleteSelectedTitle}
+              className="flex h-6 w-6 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:border-[#DC2626] hover:text-[#DC2626] disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Item List */}
+      <div className="flex-1 overflow-y-auto p-1.5">
+        {!categoryName ? (
+          <div className="px-4 py-12 text-center">
+            <p className="text-xs text-[var(--text-muted)]">
+              {dict.selectCategoryPrompt}
+            </p>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
+            <p className="mb-3 text-xs leading-relaxed text-[var(--text-muted)]">
+              {searchQuery || statusFilter !== 'すべて'
+                ? dict.noMatchingFiles
+                : dict.noFilesInFolder}
+            </p>
+            {!searchQuery && statusFilter === 'すべて' && (
+              <button
+                type="button"
+                onClick={onCreateNewItem}
+                className="flex items-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {dict.createNewIdea}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {items.map((item, idx) => {
+              const isSelected = item.id === selectedItemId;
+              const isChecked = checkedSet.has(item.id);
+              const isConfirming = confirmDeleteId === item.id;
+              const isEditing = editingItemId === item.id;
+              const itemMark = getItemMark(item);
+              const markStyle = itemMark
+                ? resolveMarkStyle(itemMark, settings)
+                : null;
+              const isMarkMenuOpen = markMenuItemId === item.id;
+              const openUpward = items.length > 3 && idx >= items.length - 2;
+
+              return (
+                <div
+                  key={item.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={(e) => {
+                    if (selectMode) {
+                      setConfirmBatchDelete(false);
+                      onToggleCheckItem(item.id, e.shiftKey);
+                    } else {
+                      onSelectItem(item);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (selectMode) {
+                        setConfirmBatchDelete(false);
+                        onToggleCheckItem(item.id, e.shiftKey);
+                      } else {
+                        onSelectItem(item);
+                      }
+                    }
+                  }}
+                  className={`group relative block w-full cursor-pointer border px-3 py-2.5 text-left transition-colors ${
+                    selectMode && isChecked
+                      ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                      : isSelected
+                      ? 'border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-elevated)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {/* Card Top Row: File Icon (or Checkbox in Select Mode) + Title + Actions */}
+                  <div className="mb-1 flex items-center gap-2">
+                    {selectMode ? (
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center border transition-colors ${
+                          isChecked
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[#090B0E]'
+                            : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+                        }`}
+                      >
+                        <Check className="h-2.5 w-2.5 stroke-[3]" />
+                      </span>
+                    ) : (
+                      <FileText
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isSelected
+                            ? 'text-[var(--accent)]'
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      />
+                    )}
+
+                    {isEditing ? (
+                      <div
+                        className="flex min-w-0 flex-1 items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void commitTitleEdit(item);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingItemId(null);
+                            }
+                          }}
+                          className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void commitTitleEdit(item)}
+                          title={dict.saveTitleTitle}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingItemId(null)}
+                          title={dict.cancelEditTitle}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        {itemMark && markStyle && (
+                          <span
+                            title={getMarkLabel(itemMark, settings.lang)}
+                            className="shrink-0"
+                          >
+                            <MarkIcon
+                              id={itemMark}
+                              className="h-3.5 w-3.5"
+                              color={markStyle.color}
+                            />
+                          </span>
+                        )}
+                        <h3
+                          onDoubleClick={(e) => {
+                            if (selectMode) return;
+                            e.stopPropagation();
+                            startEditingTitle(item);
+                          }}
+                          title={item.title}
+                          className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)]"
+                        >
+                          {item.title}
+                        </h3>
+
+                        {!selectMode &&
+                          (isConfirming ? (
+                            <div
+                              className="flex shrink-0 items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteItems([item]);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#EF4444] whitespace-nowrap"
+                              >
+                                {dict.deleteBtn}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="border border-[var(--border-main)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                              >
+                                {dict.cancelBtn}
+                              </button>
+                            </div>
+                          ) : (
+                            <div
+                              className={`relative flex shrink-0 items-center gap-1 transition-opacity ${
+                                isSelected || isMarkMenuOpen
+                                  ? 'opacity-100'
+                                  : 'opacity-50 group-hover:opacity-100'
+                              }`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMarkMenuItemId((prev) =>
+                                    prev === item.id ? null : item.id
+                                  )
+                                }
+                                title={dict.markSetTitle}
+                                aria-label={dict.markSetTitle}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                {itemMark && markStyle ? (
+                                  <MarkIcon
+                                    id={itemMark}
+                                    className="h-3 w-3"
+                                    color={markStyle.color}
+                                  />
+                                ) : (
+                                  <Bookmark className="h-3 w-3" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEditingTitle(item)}
+                                title={dict.editTitleTitle}
+                                aria-label={dict.editTitleTitle}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingItemId(null);
+                                  setMarkMenuItemId(null);
+                                  setConfirmDeleteId(item.id);
+                                }}
+                                title={dict.deleteFileTitle}
+                                aria-label={dict.deleteFileTitle}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[#DC2626]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+
+                            {isMarkMenuOpen && (
+                              <div
+                                ref={markPopoverRef}
+                                className={`absolute right-0 z-50 w-48 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg ${
+                                  openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
+                                }`}
+                              >
+                                <div className="mb-1.5 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                                  {dict.markCurrentPrefix}:{' '}
+                                  {itemMark
+                                    ? getMarkLabel(itemMark, settings.lang)
+                                    : dict.markNone}
+                                </div>
+                                <div className="grid grid-cols-4 gap-1">
+                                  {MARK_DEFINITIONS.map((def) => {
+                                    const style = resolveMarkStyle(def.id, settings);
+                                    const label = getMarkLabel(def.id, settings.lang);
+                                    const selected = itemMark === def.id;
+                                    return (
+                                      <button
+                                        key={def.id}
+                                        type="button"
+                                        title={label}
+                                        aria-label={label}
+                                        onClick={() => {
+                                          onSetItemMark(
+                                            item,
+                                            selected ? null : def.id
+                                          );
+                                          setMarkMenuItemId(null);
+                                        }}
+                                        className={`flex h-8 items-center justify-center transition-colors ${
+                                          selected
+                                            ? 'border-2 border-[var(--text-primary)] bg-[var(--bg-elevated)]'
+                                            : 'border border-[var(--border-main)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
+                                        }`}
+                                      >
+                                        <MarkIcon
+                                          id={def.id}
+                                          className="h-3.5 w-3.5"
+                                          color={style.color}
+                                        />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={!itemMark}
+                                  onClick={() => {
+                                    onSetItemMark(item, null);
+                                    setMarkMenuItemId(null);
+                                  }}
+                                  className="mt-1.5 flex w-full items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] py-1 text-[10px] font-medium text-[#DC2626] hover:border-[#DC2626] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+                                >
+                                  <X className="h-3 w-3" />
+                                  <span>{dict.markClear}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </div>
+
+                  {/* Metadata Row: Status + Preserved Timestamp + Extension */}
+                  <div className="mb-1.5 flex items-center gap-2 pl-5.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                    <span className={`font-semibold ${getStatusTextClass(item.status)}`}>
+                      {dict.statusMap[item.status]}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatDateTime(item.updatedAt)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>.{item.extension}</span>
+                  </div>
+
+                  {/* Preview Row */}
+                  <p className="line-clamp-2 pl-5.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {item.previewText}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

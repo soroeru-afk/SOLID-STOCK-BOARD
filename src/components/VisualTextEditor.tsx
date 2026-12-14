@@ -1,0 +1,652 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+} from 'react';
+import { VisualTextMark, WritingDirection } from '../types/workspace';
+import { buildVisualSegments, getSelectionVisualState } from '../lib/visualMarks';
+import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
+
+export interface VisualTextEditorHandle {
+  focus: () => void;
+  getSelection: () => { start: number; end: number };
+  setSelection: (start: number, end: number, scrollIntoView?: boolean) => void;
+}
+
+export interface EditorSelectionInfo {
+  hasSelection: boolean;
+  activeBold: boolean;
+  activeLarge: boolean;
+}
+
+interface VisualTextEditorProps {
+  itemId: string;
+  value: string;
+  marks: VisualTextMark[];
+  fontSize: number;
+  fontWeight: number;
+  lineHeight: number;
+  fontClass: string;
+  isWhiteboard: boolean;
+  writingDirection?: WritingDirection;
+  placeholder: string;
+  jumpToStartTitle?: string;
+  jumpToEndTitle?: string;
+  onChangeBody: (nextBody: string) => void;
+  onPasteMediaFiles: (files: File[]) => Promise<void>;
+  onUndo: () => void;
+  onRedo: () => void;
+  onSelectionInfoChange?: (info: EditorSelectionInfo) => void;
+}
+
+interface TextSliceEntry {
+  node: Text;
+  start: number;
+  end: number;
+}
+
+function collectDomTextInfo(root: HTMLElement): {
+  text: string;
+  entries: TextSliceEntry[];
+} {
+  let out = '';
+  const entries: TextSliceEntry[] = [];
+
+  const walk = (parent: Node, isRootChild: boolean) => {
+    const children = Array.from(parent.childNodes);
+    for (let i = 0; i < children.length; i++) {
+      const node = children[i];
+      if (node.nodeType === Node.TEXT_NODE) {
+        const val = node.nodeValue ?? '';
+        const start = out.length;
+        out += val;
+        entries.push({
+          node: node as Text,
+          start,
+          end: out.length,
+        });
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as HTMLElement;
+        if (el.tagName === 'BR') {
+          if (el.dataset.sentinel === 'true') {
+            continue;
+          }
+          out += '\n';
+          continue;
+        }
+        const isBlock =
+          el.tagName === 'DIV' || el.tagName === 'P' || el.tagName === 'LI';
+        if (isBlock && isRootChild && out.length > 0 && !out.endsWith('\n')) {
+          out += '\n';
+        }
+        walk(el, false);
+      }
+    }
+  };
+
+  walk(root, true);
+  return { text: out, entries };
+}
+
+function resolveBoundaryOffset(
+  root: HTMLElement,
+  targetContainer: Node,
+  targetOffset: number
+): number {
+  let count = 0;
+  let found = false;
+
+  const walk = (parent: Node, isRootChild: boolean) => {
+    if (found) return;
+    const children = Array.from(parent.childNodes);
+    for (let i = 0; i < children.length; i++) {
+      if (parent === targetContainer && i === targetOffset) {
+        found = true;
+        return;
+      }
+      const node = children[i];
+      if (node === targetContainer) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const val = node.nodeValue ?? '';
+          count += Math.min(targetOffset, val.length);
+          found = true;
+          return;
+        }
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        count += (node.nodeValue ?? '').length;
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as HTMLElement;
+        if (el.tagName === 'BR') {
+          if (el.dataset.sentinel !== 'true') {
+            count += 1;
+          }
+          continue;
+        }
+        const isBlock =
+          el.tagName === 'DIV' || el.tagName === 'P' || el.tagName === 'LI';
+        if (isBlock && isRootChild && count > 0) {
+          count += 1;
+        }
+        walk(el, false);
+        if (found) return;
+      }
+    }
+    if (parent === targetContainer && targetOffset >= children.length) {
+      found = true;
+    }
+  };
+
+  walk(root, true);
+  return count;
+}
+
+function getDomSelectionOffsets(root: HTMLElement): {
+  start: number;
+  end: number;
+} | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) {
+    return null;
+  }
+  const a = resolveBoundaryOffset(root, range.startContainer, range.startOffset);
+  const b = resolveBoundaryOffset(root, range.endContainer, range.endOffset);
+  return a <= b ? { start: a, end: b } : { start: b, end: a };
+}
+
+function findDomPoint(
+  root: HTMLElement,
+  entries: TextSliceEntry[],
+  totalLen: number,
+  target: number
+): { node: Node; offset: number } {
+  const clamped = Math.max(0, Math.min(totalLen, target));
+  if (entries.length === 0) {
+    return { node: root, offset: 0 };
+  }
+
+  for (const entry of entries) {
+    if (clamped >= entry.start && clamped <= entry.end) {
+      return {
+        node: entry.node,
+        offset: clamped - entry.start,
+      };
+    }
+  }
+
+  const last = entries[entries.length - 1];
+  return {
+    node: last.node,
+    offset: last.node.length,
+  };
+}
+
+function setDomSelectionOffsets(
+  root: HTMLElement,
+  start: number,
+  end: number,
+  scrollIntoView = false,
+  isVertical = false
+): void {
+  const { text, entries } = collectDomTextInfo(root);
+  const s = Math.max(0, Math.min(text.length, start));
+  const e = Math.max(s, Math.min(text.length, end));
+  const startPt = findDomPoint(root, entries, text.length, s);
+  const endPt = findDomPoint(root, entries, text.length, e);
+
+  const range = document.createRange();
+  range.setStart(startPt.node, startPt.offset);
+  range.setEnd(endPt.node, endPt.offset);
+
+  const sel = window.getSelection();
+  if (!sel) return;
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  if (scrollIntoView) {
+    const rect = range.getBoundingClientRect();
+    const box = root.getBoundingClientRect();
+    if (rect.height > 0 && box.height > 0) {
+      if (isVertical) {
+        if (rect.left < box.left + 20 || rect.right > box.right - 20) {
+          root.scrollLeft += rect.right - box.right + box.width / 3;
+        }
+      } else {
+        if (rect.top < box.top + 20 || rect.bottom > box.bottom - 20) {
+          root.scrollTop += rect.top - box.top - box.height / 3;
+        }
+      }
+    }
+  }
+}
+
+export const VisualTextEditor = forwardRef<
+  VisualTextEditorHandle,
+  VisualTextEditorProps
+>(
+  (
+    {
+      itemId,
+      value,
+      marks,
+      fontSize,
+      fontWeight,
+      lineHeight,
+      fontClass,
+      isWhiteboard,
+      writingDirection = 'horizontal',
+      placeholder,
+      jumpToStartTitle = '一番前へ移動',
+      jumpToEndTitle = '一番後ろへ移動',
+      onChangeBody,
+      onPasteMediaFiles,
+      onUndo,
+      onRedo,
+      onSelectionInfoChange,
+    },
+    ref
+  ) => {
+    const isVertical = writingDirection === 'vertical';
+    const editableRef = useRef<HTMLDivElement | null>(null);
+    const {
+      state: scrollState,
+      measure: measureScroll,
+      jumpToStart,
+      jumpToEnd,
+    } = useScrollEdgeState(editableRef, isVertical, [
+      itemId,
+      value,
+      fontSize,
+      fontWeight,
+      lineHeight,
+      fontClass,
+    ]);
+    const composingRef = useRef(false);
+    const domSigRef = useRef<string>('');
+    const prevItemIdRef = useRef<string>(itemId);
+    const pendingSelectionRef = useRef<{
+      start: number;
+      end: number;
+      scrollIntoView?: boolean;
+      forceFocus?: boolean;
+    } | null>(null);
+    const lastSelectionRef = useRef<{ start: number; end: number }>({
+      start: 0,
+      end: 0,
+    });
+
+    const latestValueRef = useRef(value);
+    latestValueRef.current = value;
+    const latestMarksRef = useRef(marks);
+    latestMarksRef.current = marks;
+
+    const emitSelectionInfo = useCallback(
+      (sel: { start: number; end: number }) => {
+        if (!onSelectionInfoChange) return;
+        if (sel.start >= sel.end) {
+          onSelectionInfoChange({
+            hasSelection: false,
+            activeBold: false,
+            activeLarge: false,
+          });
+          return;
+        }
+        const state = getSelectionVisualState(
+          latestMarksRef.current,
+          sel.start,
+          sel.end
+        );
+        onSelectionInfoChange({
+          hasSelection: true,
+          activeBold: state.activeBold,
+          activeLarge: state.activeLarge,
+        });
+      },
+      [onSelectionInfoChange]
+    );
+
+    const syncDom = useCallback(
+      (force = false) => {
+        const el = editableRef.current;
+        if (!el || composingRef.current) return;
+
+        const sig = JSON.stringify({
+          value,
+          marks,
+          fontSize,
+        });
+
+        const currentInfo = collectDomTextInfo(el);
+        const itemSwitched = prevItemIdRef.current !== itemId;
+        if (
+          !force &&
+          !itemSwitched &&
+          domSigRef.current === sig &&
+          currentInfo.text === value
+        ) {
+          if (pendingSelectionRef.current) {
+            const p = pendingSelectionRef.current;
+            pendingSelectionRef.current = null;
+            if (p.forceFocus || document.activeElement === el) {
+              if (p.forceFocus) el.focus({ preventScroll: true });
+              setDomSelectionOffsets(
+                el,
+                p.start,
+                p.end,
+                p.scrollIntoView,
+                isVertical
+              );
+              lastSelectionRef.current = { start: p.start, end: p.end };
+              emitSelectionInfo({ start: p.start, end: p.end });
+            }
+          }
+          return;
+        }
+
+        const prevScrollTop = itemSwitched ? 0 : el.scrollTop;
+        const prevScrollLeft = itemSwitched ? 0 : el.scrollLeft;
+        prevItemIdRef.current = itemId;
+
+        const frag = document.createDocumentFragment();
+        const segments = buildVisualSegments(value, marks);
+        const largePx = Math.round(fontSize * 1.35);
+
+        for (const seg of segments) {
+          if (!seg.bold && !seg.large) {
+            frag.appendChild(document.createTextNode(seg.text));
+          } else {
+            const span = document.createElement('span');
+            span.dataset.visual = 'true';
+            if (seg.bold) {
+              span.style.fontWeight = '700';
+            }
+            if (seg.large) {
+              span.style.fontSize = `${largePx}px`;
+            }
+            span.textContent = seg.text;
+            frag.appendChild(span);
+          }
+        }
+
+        if (value === '' || value.endsWith('\n')) {
+          const br = document.createElement('br');
+          br.dataset.sentinel = 'true';
+          frag.appendChild(br);
+        }
+
+        el.replaceChildren(frag);
+        domSigRef.current = sig;
+        el.scrollTop = prevScrollTop;
+        el.scrollLeft = prevScrollLeft;
+
+        if (itemSwitched) {
+          pendingSelectionRef.current = null;
+          lastSelectionRef.current = { start: 0, end: 0 };
+          emitSelectionInfo({ start: 0, end: 0 });
+        } else if (pendingSelectionRef.current) {
+          const p = pendingSelectionRef.current;
+          pendingSelectionRef.current = null;
+          if (p.forceFocus || document.activeElement === el) {
+            if (p.forceFocus) el.focus({ preventScroll: true });
+            setDomSelectionOffsets(
+              el,
+              p.start,
+              p.end,
+              p.scrollIntoView,
+              isVertical
+            );
+            lastSelectionRef.current = { start: p.start, end: p.end };
+            emitSelectionInfo({ start: p.start, end: p.end });
+          }
+        }
+        requestAnimationFrame(measureScroll);
+      },
+      [value, marks, fontSize, itemId, isVertical, emitSelectionInfo, measureScroll]
+    );
+
+    useLayoutEffect(() => {
+      syncDom(false);
+    }, [syncDom]);
+
+    useEffect(() => {
+      const handleSelectionChange = () => {
+        const el = editableRef.current;
+        if (!el || composingRef.current) return;
+        if (document.activeElement !== el) return;
+        const offsets = getDomSelectionOffsets(el);
+        if (!offsets) return;
+        lastSelectionRef.current = offsets;
+        emitSelectionInfo(offsets);
+      };
+      document.addEventListener('selectionchange', handleSelectionChange);
+      return () =>
+        document.removeEventListener('selectionchange', handleSelectionChange);
+    }, [emitSelectionInfo]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus() {
+          editableRef.current?.focus();
+        },
+        getSelection() {
+          const el = editableRef.current;
+          if (el && document.activeElement === el) {
+            const live = getDomSelectionOffsets(el);
+            if (live) {
+              lastSelectionRef.current = live;
+              return live;
+            }
+          }
+          return lastSelectionRef.current;
+        },
+        setSelection(start: number, end: number, scrollIntoView = false) {
+          const len = latestValueRef.current.length;
+          const s = Math.max(0, Math.min(len, start));
+          const e = Math.max(s, Math.min(len, end));
+          lastSelectionRef.current = { start: s, end: e };
+          pendingSelectionRef.current = {
+            start: s,
+            end: e,
+            scrollIntoView,
+            forceFocus: true,
+          };
+          const el = editableRef.current;
+          if (el && !composingRef.current) {
+            const cur = collectDomTextInfo(el).text;
+            if (cur === latestValueRef.current) {
+              pendingSelectionRef.current = null;
+              el.focus({ preventScroll: true });
+              setDomSelectionOffsets(el, s, e, scrollIntoView, isVertical);
+              emitSelectionInfo({ start: s, end: e });
+            }
+          }
+        },
+      }),
+      [emitSelectionInfo, isVertical]
+    );
+
+    const commitFromDom = () => {
+      const el = editableRef.current;
+      if (!el) return;
+      const { text } = collectDomTextInfo(el);
+      const sel = getDomSelectionOffsets(el) ?? {
+        start: text.length,
+        end: text.length,
+      };
+      lastSelectionRef.current = sel;
+      pendingSelectionRef.current = sel;
+      if (text !== latestValueRef.current) {
+        onChangeBody(text);
+      } else {
+        syncDom(true);
+      }
+      emitSelectionInfo(sel);
+    };
+
+    const handleInput = () => {
+      if (composingRef.current) return;
+      commitFromDom();
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.nativeEvent.isComposing || composingRef.current) return;
+
+      const isMod = e.ctrlKey || e.metaKey;
+      if (isMod && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          onUndo();
+          return;
+        }
+        if (lower === 'y' || (lower === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          onRedo();
+          return;
+        }
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const el = editableRef.current;
+        if (!el) return;
+        const cur = latestValueRef.current;
+        const sel = getDomSelectionOffsets(el) ?? lastSelectionRef.current;
+        const nextText =
+          cur.slice(0, sel.start) + '\n' + cur.slice(sel.end);
+        const caret = sel.start + 1;
+        lastSelectionRef.current = { start: caret, end: caret };
+        pendingSelectionRef.current = {
+          start: caret,
+          end: caret,
+          scrollIntoView: true,
+        };
+        onChangeBody(nextText);
+      }
+    };
+
+    const handlePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
+      const clipboardFiles: File[] = [];
+      const clipItems = e.clipboardData?.items;
+      if (clipItems) {
+        for (let i = 0; i < clipItems.length; i++) {
+          const entry = clipItems[i];
+          if (entry.kind === 'file') {
+            const file = entry.getAsFile();
+            if (
+              file &&
+              (file.type.startsWith('image/') || file.type.startsWith('video/'))
+            ) {
+              clipboardFiles.push(file);
+            }
+          }
+        }
+      }
+      if (clipboardFiles.length > 0) {
+        e.preventDefault();
+        await onPasteMediaFiles(clipboardFiles);
+        return;
+      }
+
+      e.preventDefault();
+      const pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(
+        /\r\n?/g,
+        '\n'
+      );
+      if (!pasted) return;
+      const el = editableRef.current;
+      const cur = latestValueRef.current;
+      const sel =
+        (el ? getDomSelectionOffsets(el) : null) ?? lastSelectionRef.current;
+      const nextText = cur.slice(0, sel.start) + pasted + cur.slice(sel.end);
+      const caret = sel.start + pasted.length;
+      lastSelectionRef.current = { start: caret, end: caret };
+      pendingSelectionRef.current = {
+        start: caret,
+        end: caret,
+        scrollIntoView: true,
+      };
+      onChangeBody(nextText);
+    };
+
+    const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!isVertical || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        const el = e.currentTarget;
+        if (el.scrollWidth > el.clientWidth) {
+          e.preventDefault();
+          el.scrollLeft -= e.deltaY;
+        }
+      }
+    };
+
+    const writingStyle: React.CSSProperties = {
+      fontSize: `${fontSize}px`,
+      fontWeight,
+      lineHeight,
+      writingMode: isVertical ? 'vertical-rl' : 'horizontal-tb',
+      textOrientation: isVertical ? 'mixed' : undefined,
+    };
+
+    return (
+      <div className="relative h-full w-full flex-1 overflow-hidden">
+        {value.length === 0 && (
+          <div
+            style={writingStyle}
+            className={`pointer-events-none absolute inset-0 overflow-hidden p-5 whitespace-pre-wrap select-none ${fontClass} ${
+              isWhiteboard ? 'text-[#888888]' : 'text-[var(--text-muted)]'
+            }`}
+          >
+            {placeholder}
+          </div>
+        )}
+        <div
+          ref={editableRef}
+          role="textbox"
+          aria-multiline="true"
+          contentEditable
+          spellCheck={false}
+          suppressContentEditableWarning
+          onInput={handleInput}
+          onWheel={handleWheel}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+            commitFromDom();
+          }}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          style={writingStyle}
+          className={`h-full w-full p-5 whitespace-pre-wrap break-words focus:outline-none ${
+            isVertical
+              ? 'overflow-x-auto overflow-y-hidden'
+              : 'overflow-y-auto overflow-x-hidden'
+          } ${fontClass} ${
+            isWhiteboard
+              ? 'bg-white text-[#000000]'
+              : 'bg-[var(--bg-input)] text-[var(--text-primary)]'
+          }`}
+        />
+        <ScrollJumpButtons
+          isVertical={isVertical}
+          isWhiteboard={isWhiteboard}
+          state={scrollState}
+          onJumpStart={jumpToStart}
+          onJumpEnd={jumpToEnd}
+          startTitle={jumpToStartTitle}
+          endTitle={jumpToEndTitle}
+        />
+      </div>
+    );
+  }
+);
+
+VisualTextEditor.displayName = 'VisualTextEditor';

@@ -1,0 +1,1128 @@
+import React, { useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDown,
+  ChevronsUp,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderTree,
+  GripVertical,
+  List,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  CategoryEntry,
+  EditorSettings,
+  MarkId,
+  MoveDirection,
+  SortOption,
+  WorkspaceItem,
+} from '../types/workspace';
+import { UiDictionary } from '../lib/i18n';
+import { getMarkLabel, MarkIcon, resolveMarkStyle } from '../lib/marks';
+
+const CATEGORY_DRAG_MIME = 'application/x-solid-category';
+const CATEGORY_VIEW_STORAGE_KEY = 'solid-stock-cat-view-v1';
+type CategoryViewMode = 'list' | 'tree' | 'pulldown';
+
+interface CategoryPaneProps {
+  width: number;
+  dict: UiDictionary;
+  categories: CategoryEntry[];
+  selectedCategory: string | null;
+  checkedCategories: string[];
+  onSelectCategory: (name: string) => void;
+  onToggleCheckCategory: (name: string, shiftKey: boolean) => void;
+  onToggleCheckAllCategories: () => void;
+  onClearCheckedCategories: () => void;
+  onMoveCategories: (direction: MoveDirection) => void;
+  onReorderCategory: (
+    draggedName: string,
+    targetName: string,
+    position: 'before' | 'after'
+  ) => void;
+  onCreateCategory: (name: string) => Promise<void>;
+  onRenameCategory: (oldName: string, newName: string) => Promise<void>;
+  onDeleteCategories: (names: string[]) => Promise<void>;
+  onImportTextFilesToCategory: (
+    categoryName: string | undefined,
+    files: File[]
+  ) => Promise<void>;
+  itemsByCategory: Record<string, WorkspaceItem[]>;
+  selectedItemId: string | null;
+  sortItemsList: (
+    list: WorkspaceItem[],
+    mode: SortOption,
+    categoryName: string | null
+  ) => WorkspaceItem[];
+  sortOption: SortOption;
+  settings: Pick<EditorSettings, 'lang' | 'markColors' | 'markMono'>;
+  getItemMark: (item: WorkspaceItem) => MarkId | null;
+  onSelectItemFromTree: (
+    categoryName: string,
+    item: WorkspaceItem
+  ) => Promise<void>;
+  disabled?: boolean;
+}
+
+function hasFileTransfer(e: React.DragEvent): boolean {
+  const types = Array.from(e.dataTransfer.types || []);
+  return (
+    types.includes('Files') && !types.includes(CATEGORY_DRAG_MIME)
+  );
+}
+
+export const CategoryPane: React.FC<CategoryPaneProps> = ({
+  width,
+  dict,
+  categories,
+  selectedCategory,
+  checkedCategories,
+  onSelectCategory,
+  onToggleCheckCategory,
+  onToggleCheckAllCategories,
+  onClearCheckedCategories,
+  onMoveCategories,
+  onReorderCategory,
+  onCreateCategory,
+  onRenameCategory,
+  onDeleteCategories,
+  onImportTextFilesToCategory,
+  itemsByCategory,
+  selectedItemId,
+  sortItemsList,
+  sortOption,
+  settings,
+  getItemMark,
+  onSelectItemFromTree,
+  disabled = false,
+}) => {
+  const [selectMode, setSelectMode] = useState(false);
+  const [catViewMode, setCatViewMode] = useState<CategoryViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(CATEGORY_VIEW_STORAGE_KEY);
+      return saved === 'tree' || saved === 'pulldown' ? saved : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [expandedCategories, setExpandedCategories] = useState<
+    Record<string, boolean>
+  >({});
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [dragOverCategory, setDragOverCategory] = useState<string | null>(null);
+  const [draggingCategory, setDraggingCategory] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    target: string;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  const dragCounterRef = useRef(0);
+  const draggingCategoryRef = useRef<string | null>(null);
+
+  const checkedSet = new Set(checkedCategories);
+  const checkedVisibleCategories = categories
+    .map((c) => c.name)
+    .filter((name) => checkedSet.has(name));
+  const allChecked =
+    categories.length > 0 &&
+    checkedVisibleCategories.length === categories.length;
+  const someChecked = checkedVisibleCategories.length > 0;
+  const hasMovableTarget =
+    categories.length > 1 &&
+    (someChecked ||
+      (selectedCategory !== null &&
+        categories.some((c) => c.name === selectedCategory)));
+
+  const switchCatViewMode = (mode: CategoryViewMode) => {
+    setCatViewMode(mode);
+    setConfirmDelete(null);
+    setConfirmBatchDelete(false);
+    setEditingName(null);
+    try {
+      localStorage.setItem(CATEGORY_VIEW_STORAGE_KEY, mode);
+    } catch {
+      // Ignore
+    }
+    if (mode === 'pulldown' && selectMode) {
+      setSelectMode(false);
+      onClearCheckedCategories();
+    }
+    if (mode === 'tree' && selectedCategory) {
+      setExpandedCategories((prev) => ({ ...prev, [selectedCategory]: true }));
+    }
+  };
+
+  const toggleExpandCategory = (name: string) => {
+    setExpandedCategories((prev) => ({ ...prev, [name]: !prev[name] }));
+  };
+
+  const allExpanded =
+    categories.length > 0 &&
+    categories.every((c) => Boolean(expandedCategories[c.name]));
+
+  const toggleExpandAll = () => {
+    if (allExpanded) {
+      setExpandedCategories({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const c of categories) next[c.name] = true;
+      setExpandedCategories(next);
+    }
+  };
+
+  const toggleSelectMode = () => {
+    setConfirmBatchDelete(false);
+    setConfirmDelete(null);
+    setEditingName(null);
+    if (selectMode) {
+      setSelectMode(false);
+      onClearCheckedCategories();
+    } else {
+      setSelectMode(true);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newName.trim();
+    if (!trimmed) {
+      setError(dict.categoryRequiredError);
+      return;
+    }
+    try {
+      setError(null);
+      await onCreateCategory(trimmed);
+      setNewName('');
+      setCreating(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : dict.createFailedError);
+    }
+  };
+
+  const startEditingCategory = (name: string) => {
+    setConfirmDelete(null);
+    setConfirmBatchDelete(false);
+    setError(null);
+    setEditingName(name);
+    setEditingValue(name);
+  };
+
+  const commitRename = async (oldName: string) => {
+    const trimmed = editingValue.trim();
+    setEditingName(null);
+    if (!trimmed || trimmed === oldName) return;
+    try {
+      setError(null);
+      await onRenameCategory(oldName, trimmed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : dict.createFailedError);
+    }
+  };
+
+  const isCategoryDragEvent = (e: React.DragEvent): boolean =>
+    draggingCategoryRef.current !== null ||
+    Array.from(e.dataTransfer.types || []).includes(CATEGORY_DRAG_MIME);
+
+  return (
+    <aside
+      style={{ width: `${width}px` }}
+      className={`relative flex h-full shrink-0 flex-col bg-[var(--bg-panel)] ${
+        isDraggingFiles && !dragOverCategory
+          ? 'ring-2 ring-inset ring-[var(--accent)]'
+          : ''
+      }`}
+      onDragEnter={(e) => {
+        if (isCategoryDragEvent(e) || !hasFileTransfer(e) || disabled) return;
+        e.preventDefault();
+        dragCounterRef.current += 1;
+        setIsDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (isCategoryDragEvent(e) || !hasFileTransfer(e) || disabled) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={(e) => {
+        if (isCategoryDragEvent(e) || !hasFileTransfer(e) || disabled) return;
+        dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+        if (dragCounterRef.current === 0) {
+          setIsDraggingFiles(false);
+          setDragOverCategory(null);
+        }
+      }}
+      onDrop={(e) => {
+        if (isCategoryDragEvent(e) || !hasFileTransfer(e) || disabled) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const target = dragOverCategory ?? undefined;
+        dragCounterRef.current = 0;
+        setIsDraggingFiles(false);
+        setDragOverCategory(null);
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0) {
+          void onImportTextFilesToCategory(target, files);
+        }
+      }}
+    >
+      {/* Row 1: Category Header + LIST/TREE/DROP Switcher + New Button (h-11 = 44px aligned across panes) */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-strong)] pl-3.5 pr-2.5">
+        <span className="min-w-0 truncate text-xs font-semibold text-[var(--text-primary)]">
+          {dict.categoriesTitle}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          {(() => {
+            const showLabels = width >= 195;
+            const showIcons = width >= 255 || !showLabels;
+            return (
+              <div className="flex h-7 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
+                <button
+                  type="button"
+                  onClick={() => switchCatViewMode('list')}
+                  title={dict.catViewListTitle}
+                  aria-label={dict.catViewListTitle}
+                  aria-pressed={catViewMode === 'list'}
+                  className={`flex h-full items-center gap-1 px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    catViewMode === 'list'
+                      ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {showIcons && <List className="h-3 w-3 shrink-0" />}
+                  {showLabels && <span>{dict.catViewList}</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchCatViewMode('tree')}
+                  title={dict.catViewTreeTitle}
+                  aria-label={dict.catViewTreeTitle}
+                  aria-pressed={catViewMode === 'tree'}
+                  className={`flex h-full items-center gap-1 border-l border-[var(--border-main)] px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    catViewMode === 'tree'
+                      ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {showIcons && <FolderTree className="h-3 w-3 shrink-0" />}
+                  {showLabels && <span>{dict.catViewTree}</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchCatViewMode('pulldown')}
+                  title={dict.catViewPulldownTitle}
+                  aria-label={dict.catViewPulldownTitle}
+                  aria-pressed={catViewMode === 'pulldown'}
+                  className={`flex h-full items-center gap-0.5 border-l border-[var(--border-main)] px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    catViewMode === 'pulldown'
+                      ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {showIcons && <ChevronDown className="h-3 w-3 shrink-0" />}
+                  {showLabels && <span>{dict.catViewPulldown}</span>}
+                </button>
+              </div>
+            );
+          })()}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => {
+              setCreating((v) => !v);
+              setError(null);
+            }}
+            title={dict.newCategoryTitle}
+            className="flex h-7 w-7 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+          >
+            {creating ? (
+              <X className="h-3.5 w-3.5" />
+            ) : (
+              <Plus className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Select Mode / Reorder / Batch Delete Action Bar (h-9 = 36px aligned across panes) */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-strong)] bg-[var(--bg-panel)] pl-3.5 pr-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={
+              disabled ||
+              categories.length === 0 ||
+              catViewMode === 'pulldown'
+            }
+            onClick={toggleSelectMode}
+            title={dict.selectModeTitle}
+            aria-pressed={selectMode}
+            className={`flex h-6 items-center gap-1 border px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+              selectMode
+                ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <span>{dict.selectModeBtn}</span>
+          </button>
+
+          {selectMode && (
+            <button
+              type="button"
+              disabled={disabled || categories.length === 0}
+              onClick={() => {
+                setConfirmBatchDelete(false);
+                onToggleCheckAllCategories();
+              }}
+              title={dict.selectAllCategoriesTitle}
+              className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <span
+                className={`flex h-3.5 w-3.5 items-center justify-center border transition-colors ${
+                  allChecked
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[#090B0E]'
+                    : someChecked
+                    ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--accent)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+                }`}
+              >
+                {allChecked ? (
+                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                ) : someChecked ? (
+                  <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
+                ) : null}
+              </span>
+              <span className="font-mono-tabular">
+                {checkedVisibleCategories.length}/{categories.length}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {confirmBatchDelete && someChecked ? (
+          <div className="flex items-center gap-1">
+            <span className="font-mono-tabular text-[10px] text-[var(--text-secondary)]">
+              ({checkedVisibleCategories.length})
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                await onDeleteCategories(checkedVisibleCategories);
+                setConfirmBatchDelete(false);
+              }}
+              className="bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#EF4444] whitespace-nowrap"
+            >
+              {dict.deleteSelectedConfirm}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmBatchDelete(false)}
+              className="border border-[var(--border-main)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+            >
+              {dict.cancelBtn}
+            </button>
+          </div>
+        ) : (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              disabled={disabled || !hasMovableTarget}
+              onClick={() => onMoveCategories('top')}
+              title={dict.moveCatTopTitle}
+              aria-label={dict.moveCatTopTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ChevronsUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={disabled || !hasMovableTarget}
+              onClick={() => onMoveCategories('up')}
+              title={dict.moveCatUpTitle}
+              aria-label={dict.moveCatUpTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ArrowUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={disabled || !hasMovableTarget}
+              onClick={() => onMoveCategories('down')}
+              title={dict.moveCatDownTitle}
+              aria-label={dict.moveCatDownTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ArrowDown className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={disabled || !hasMovableTarget}
+              onClick={() => onMoveCategories('bottom')}
+              title={dict.moveCatBottomTitle}
+              aria-label={dict.moveCatBottomTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <ChevronsDown className="h-3 w-3" />
+            </button>
+
+            <span className="mx-0.5 h-4 w-px bg-[var(--border-main)]" />
+
+            <button
+              type="button"
+              disabled={disabled || !someChecked}
+              onClick={() => setConfirmBatchDelete(true)}
+              title={dict.deleteSelectedCategoriesTitle}
+              aria-label={dict.deleteSelectedCategoriesTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:border-[#DC2626] hover:text-[#DC2626] disabled:opacity-35"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {catViewMode === 'tree' && (
+        <div className="flex h-7 shrink-0 items-center justify-between border-b border-[var(--border-main)] bg-[var(--bg-surface)] px-2.5">
+          <span className="font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+            {dict.categoriesTitle} ({categories.length})
+          </span>
+          <button
+            type="button"
+            disabled={disabled || categories.length === 0}
+            onClick={toggleExpandAll}
+            className="border border-[var(--border-main)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35 whitespace-nowrap"
+          >
+            {allExpanded ? dict.collapseAllCats : dict.expandAllCats}
+          </button>
+        </div>
+      )}
+
+      {creating && (
+        <form
+          onSubmit={handleSubmit}
+          className="border-b border-[var(--border-main)] bg-[var(--bg-surface)] p-3"
+        >
+          <label className="mb-1.5 block text-[11px] text-[var(--text-muted)]">
+            {dict.newCategoryLabel}
+          </label>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder={dict.newCategoryPlaceholder}
+              className="min-w-0 flex-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="flex h-7 w-7 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+              title={dict.createBtn}
+            >
+              <Check className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {error && <p className="mt-1.5 text-[11px] text-[#DC2626]">{error}</p>}
+        </form>
+      )}
+
+      {!creating && error && (
+        <div className="flex items-center justify-between gap-2 border-b border-[#DC2626]/40 bg-[#DC2626]/10 px-2.5 py-1.5 text-[11px] text-[#DC2626]">
+          <span className="truncate">{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            aria-label={dict.close}
+            className="shrink-0 hover:opacity-75"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-2.5 py-2">
+        {categories.length === 0 ? (
+          <div className="px-3 py-8 text-center">
+            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+              {dict.noCategories}
+            </p>
+          </div>
+        ) : catViewMode === 'pulldown' ? (
+          (() => {
+            const activeCat =
+              categories.find((c) => c.name === selectedCategory) ??
+              categories[0];
+            const isEditingActive = activeCat && editingName === activeCat.name;
+            const isConfirmingActive =
+              activeCat && confirmDelete === activeCat.name;
+            return (
+              <div className="space-y-2 p-0.5">
+                <div className="relative">
+                  <select
+                    aria-label={dict.catPulldownAria}
+                    disabled={disabled}
+                    value={activeCat?.name ?? ''}
+                    onChange={(e) => {
+                      setConfirmDelete(null);
+                      setEditingName(null);
+                      onSelectCategory(e.target.value);
+                    }}
+                    className="w-full cursor-pointer appearance-none border border-[var(--border-strong)] bg-[var(--bg-input)] py-2 pl-2.5 pr-7 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-40"
+                  >
+                    {categories.map((cat) => (
+                      <option
+                        key={cat.name}
+                        value={cat.name}
+                        className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                      >
+                        {cat.name} ({cat.itemCount})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                </div>
+
+                {activeCat && (
+                  <div
+                    onDragOver={(e) => {
+                      if (!hasFileTransfer(e) || disabled) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                      if (dragOverCategory !== activeCat.name) {
+                        setDragOverCategory(activeCat.name);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!hasFileTransfer(e) || disabled) return;
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setDragOverCategory((prev) =>
+                          prev === activeCat.name ? null : prev
+                        );
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!hasFileTransfer(e) || disabled) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dragCounterRef.current = 0;
+                      setIsDraggingFiles(false);
+                      setDragOverCategory(null);
+                      const files = Array.from(e.dataTransfer.files || []);
+                      if (files.length > 0) {
+                        void onImportTextFilesToCategory(
+                          activeCat.name,
+                          files
+                        );
+                      }
+                    }}
+                    className={`flex items-center justify-between border px-2 py-2 transition-colors ${
+                      dragOverCategory === activeCat.name
+                        ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                        : 'border-[var(--border-main)] bg-[var(--bg-surface)]'
+                    }`}
+                  >
+                    {isEditingActive ? (
+                      <div className="flex min-w-0 flex-1 items-center gap-1">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingValue}
+                          onChange={(e) => setEditingValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void commitRename(activeCat.name);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingName(null);
+                            }
+                          }}
+                          className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void commitRename(activeCat.name)}
+                          title={dict.saveCategoryNameTitle}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingName(null)}
+                          title={dict.cancelEditTitle}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <FolderOpen className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                            {activeCat.name}
+                          </span>
+                          <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                            ({activeCat.itemCount})
+                          </span>
+                        </div>
+                        {isConfirmingActive ? (
+                          <div className="ml-1.5 flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onDeleteCategories([activeCat.name]);
+                                setConfirmDelete(null);
+                              }}
+                              className="bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#EF4444]"
+                            >
+                              {dict.deleteBtn}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(null)}
+                              className="border border-[var(--border-main)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              {dict.cancelBtn}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="ml-1.5 flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                startEditingCategory(activeCat.name)
+                              }
+                              title={dict.renameCategoryTitle}
+                              aria-label={dict.renameCategoryTitle}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(activeCat.name)}
+                              title={dict.deleteCategoryTitle}
+                              aria-label={dict.deleteCategoryTitle}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[#DC2626]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          <ul className="space-y-1">
+            {categories.map((cat) => {
+              const isSelected = cat.name === selectedCategory;
+              const isChecked = checkedSet.has(cat.name);
+              const isConfirming = confirmDelete === cat.name;
+              const isEditing = editingName === cat.name;
+              const isDropTarget = dragOverCategory === cat.name;
+              const isDraggingSelf = draggingCategory === cat.name;
+              const dropPos =
+                dropIndicator?.target === cat.name
+                  ? dropIndicator.position
+                  : null;
+
+              return (
+                <li
+                  key={cat.name}
+                  draggable={!disabled && !isEditing && !isConfirming}
+                  onDragStart={(e) => {
+                    if (disabled || isEditing || isConfirming) {
+                      e.preventDefault();
+                      return;
+                    }
+                    draggingCategoryRef.current = cat.name;
+                    setDraggingCategory(cat.name);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData(CATEGORY_DRAG_MIME, cat.name);
+                    e.dataTransfer.setData('text/plain', cat.name);
+                  }}
+                  onDragOver={(e) => {
+                    if (disabled) return;
+                    if (isCategoryDragEvent(e)) {
+                      const dragged = draggingCategoryRef.current;
+                      if (!dragged || dragged === cat.name) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = 'move';
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos: 'before' | 'after' =
+                        e.clientY < rect.top + rect.height / 2
+                          ? 'before'
+                          : 'after';
+                      if (
+                        dropIndicator?.target !== cat.name ||
+                        dropIndicator?.position !== pos
+                      ) {
+                        setDropIndicator({ target: cat.name, position: pos });
+                      }
+                      return;
+                    }
+
+                    if (!hasFileTransfer(e)) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (dragOverCategory !== cat.name) {
+                      setDragOverCategory(cat.name);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (disabled) return;
+                    if (isCategoryDragEvent(e)) {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setDropIndicator((prev) =>
+                          prev?.target === cat.name ? null : prev
+                        );
+                      }
+                      return;
+                    }
+
+                    if (!hasFileTransfer(e)) return;
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setDragOverCategory((prev) =>
+                        prev === cat.name ? null : prev
+                      );
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (disabled) return;
+                    if (isCategoryDragEvent(e)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const dragged =
+                        draggingCategoryRef.current ||
+                        e.dataTransfer.getData(CATEGORY_DRAG_MIME);
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos: 'before' | 'after' =
+                        e.clientY < rect.top + rect.height / 2
+                          ? 'before'
+                          : 'after';
+                      draggingCategoryRef.current = null;
+                      setDraggingCategory(null);
+                      setDropIndicator(null);
+                      if (dragged && dragged !== cat.name) {
+                        onReorderCategory(dragged, cat.name, pos);
+                      }
+                      return;
+                    }
+
+                    if (!hasFileTransfer(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dragCounterRef.current = 0;
+                    setIsDraggingFiles(false);
+                    setDragOverCategory(null);
+                    const files = Array.from(e.dataTransfer.files || []);
+                    if (files.length > 0) {
+                      void onImportTextFilesToCategory(cat.name, files);
+                    }
+                  }}
+                  onDragEnd={() => {
+                    draggingCategoryRef.current = null;
+                    setDraggingCategory(null);
+                    setDropIndicator(null);
+                  }}
+                  className={`group relative ${
+                    isDraggingSelf ? 'opacity-45' : ''
+                  }`}
+                >
+                  {dropPos === 'before' && (
+                    <div className="pointer-events-none absolute -top-0.5 left-0 right-0 z-10 h-0.5 bg-[var(--accent)]" />
+                  )}
+                  {dropPos === 'after' && (
+                    <div className="pointer-events-none absolute -bottom-0.5 left-0 right-0 z-10 h-0.5 bg-[var(--accent)]" />
+                  )}
+
+                  <div
+                    className={`flex items-center justify-between border px-1.5 py-2 transition-colors ${
+                      isDropTarget
+                        ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : selectMode && isChecked
+                        ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : isSelected
+                        ? 'border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span
+                        title={dict.dragCategoryTitle}
+                        className="shrink-0 cursor-grab text-[var(--text-muted)] opacity-40 group-hover:opacity-100 active:cursor-grabbing"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
+
+                      {catViewMode === 'tree' && !isEditing && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleExpandCategory(cat.name);
+                          }}
+                          aria-expanded={Boolean(expandedCategories[cat.name])}
+                          className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                          {expandedCategories[cat.name] ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+
+                      {isEditing ? (
+                        <div
+                          className="flex min-w-0 flex-1 items-center gap-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingValue}
+                            onChange={(e) => setEditingValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitRename(cat.name);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setEditingName(null);
+                              }
+                            }}
+                            className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void commitRename(cat.name)}
+                            title={dict.saveCategoryNameTitle}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingName(null)}
+                            title={dict.cancelEditTitle}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (selectMode) {
+                              setConfirmBatchDelete(false);
+                              onToggleCheckCategory(cat.name, e.shiftKey);
+                            } else {
+                              onSelectCategory(cat.name);
+                              if (catViewMode === 'tree') {
+                                setExpandedCategories((prev) =>
+                                  prev[cat.name]
+                                    ? prev
+                                    : { ...prev, [cat.name]: true }
+                                );
+                              }
+                            }
+                          }}
+                          onDoubleClick={(e) => {
+                            if (selectMode) return;
+                            e.stopPropagation();
+                            startEditingCategory(cat.name);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          {selectMode ? (
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center border transition-colors ${
+                                isChecked
+                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[#090B0E]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+                              }`}
+                            >
+                              <Check className="h-3 w-3 stroke-[3]" />
+                            </span>
+                          ) : isSelected ? (
+                            <FolderOpen className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                          ) : (
+                            <Folder className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                          )}
+                          <span className="truncate text-[13px] font-medium">
+                            {cat.name}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {!isEditing && (
+                      <div className="ml-1.5 flex shrink-0 items-center gap-1">
+                        {!isConfirming && (
+                          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                            {cat.itemCount}
+                          </span>
+                        )}
+
+                        {!selectMode &&
+                          (isConfirming ? (
+                            <div
+                              className="flex items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteCategories([cat.name]);
+                                  setConfirmDelete(null);
+                                }}
+                                className="bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#EF4444]"
+                              >
+                                {dict.deleteBtn}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDelete(null)}
+                                className="border border-[var(--border-main)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              >
+                                {dict.cancelBtn}
+                              </button>
+                            </div>
+                          ) : (
+                            <div
+                              className={`flex items-center gap-0.5 transition-opacity ${
+                                isSelected
+                                  ? 'opacity-100'
+                                  : 'opacity-0 group-hover:opacity-100'
+                              }`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => startEditingCategory(cat.name)}
+                                title={dict.renameCategoryTitle}
+                                aria-label={dict.renameCategoryTitle}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDelete(cat.name)}
+                                title={dict.deleteCategoryTitle}
+                                aria-label={dict.deleteCategoryTitle}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[#DC2626]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {catViewMode === 'tree' && expandedCategories[cat.name] && (
+                    <ul
+                      onClick={(e) => e.stopPropagation()}
+                      className="ml-4 mt-0.5 space-y-0.5 border-l border-[var(--border-main)] pl-1.5"
+                    >
+                      {(() => {
+                        const rawCatItems = itemsByCategory[cat.name] ?? [];
+                        const sortedCatItems = sortItemsList(
+                          rawCatItems,
+                          sortOption,
+                          cat.name
+                        );
+                        if (sortedCatItems.length === 0) {
+                          return (
+                            <li className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
+                              {dict.noItemsInCat}
+                            </li>
+                          );
+                        }
+                        return sortedCatItems.map((item) => {
+                          const itemActive = item.id === selectedItemId;
+                          const itemMark = getItemMark(item);
+                          const markStyle = itemMark
+                            ? resolveMarkStyle(itemMark, settings)
+                            : null;
+                          return (
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                disabled={disabled || selectMode}
+                                onClick={() =>
+                                  void onSelectItemFromTree(cat.name, item)
+                                }
+                                title={item.title}
+                                className={`flex w-full items-center gap-1.5 border px-1.5 py-1 text-left transition-colors disabled:cursor-default disabled:opacity-60 ${
+                                  itemActive
+                                    ? 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
+                                    : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <FileText
+                                  className={`h-3 w-3 shrink-0 ${
+                                    itemActive
+                                      ? 'text-[var(--accent)]'
+                                      : 'text-[var(--text-muted)]'
+                                  }`}
+                                />
+                                {itemMark && markStyle && (
+                                  <span
+                                    title={getMarkLabel(
+                                      itemMark,
+                                      settings.lang
+                                    )}
+                                    className="shrink-0"
+                                  >
+                                    <MarkIcon
+                                      id={itemMark}
+                                      className="h-3 w-3"
+                                      color={markStyle.color}
+                                    />
+                                  </span>
+                                )}
+                                <span className="min-w-0 flex-1 truncate text-[11px]">
+                                  {item.title}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        });
+                      })()}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </aside>
+  );
+};

@@ -1,0 +1,8 @@
+{
+  "name": "■ SOLID STOCK BOARD",
+  "description": "ローカルフォルダ直結型の3ペイン構成アイデア・企画・修正メモ・メディア資料一元管理ワークベンチ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

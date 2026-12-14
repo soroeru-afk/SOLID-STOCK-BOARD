@@ -1,0 +1,747 @@
+import { AppLanguage, ItemStatus } from '../types/workspace';
+
+export interface UiDictionary {
+  // Header
+  searchPlaceholder: string;
+  clearSearch: string;
+  fontSizeAria: string;
+  sizePrefix: string;
+  fontPrefix: string;
+  themeSwitcherTitle: string;
+  themeCycleTitle: string;
+  themeMenuOpenAria: string;
+  openFolder: string;
+  newItem: string;
+  fullscreenEnter: string;
+  fullscreenExit: string;
+  openInNewTab: string;
+  close: string;
+
+  // Categories
+  categoriesTitle: string;
+  newCategoryTitle: string;
+  newCategoryLabel: string;
+  newCategoryPlaceholder: string;
+  createBtn: string;
+  noCategories: string;
+  deleteCategoryTitle: string;
+  deleteBtn: string;
+  cancelBtn: string;
+  categoryRequiredError: string;
+  createFailedError: string;
+  selectAllCategoriesTitle: string;
+  moveCatTopTitle: string;
+  moveCatUpTitle: string;
+  moveCatDownTitle: string;
+  moveCatBottomTitle: string;
+  deleteSelectedCategoriesTitle: string;
+  renameCategoryTitle: string;
+  saveCategoryNameTitle: string;
+  dragCategoryTitle: string;
+  selectModeBtn: string;
+  selectModeTitle: string;
+  catViewList: string;
+  catViewTree: string;
+  catViewPulldown: string;
+  catViewListTitle: string;
+  catViewTreeTitle: string;
+  catViewPulldownTitle: string;
+  catPulldownAria: string;
+  expandAllCats: string;
+  collapseAllCats: string;
+  noItemsInCat: string;
+
+  // Item List
+  unselected: string;
+  sortAria: string;
+  sortManual: string;
+  sortUpdated: string;
+  sortTitle: string;
+  sortStatus: string;
+  newFileInCatTitle: string;
+  selectAllTitle: string;
+  moveTopTitle: string;
+  moveUpTitle: string;
+  moveDownTitle: string;
+  moveBottomTitle: string;
+  deleteSelectedTitle: string;
+  deleteSelectedConfirm: string;
+  editTitleTitle: string;
+  saveTitleTitle: string;
+  cancelEditTitle: string;
+  batchMarkTitle: string;
+  batchMarkCountSuffix: string;
+  filterAll: string;
+  statusMap: Record<ItemStatus, string>;
+  selectCategoryPrompt: string;
+  noMatchingFiles: string;
+  noFilesInFolder: string;
+  createNewIdea: string;
+
+  // Editor
+  emptyTitle: string;
+  emptyDesc: string;
+  dropToSaveTitle: string;
+  dropToSaveTarget: string;
+  dropTextFilesTitle: string;
+  dropTextFilesHint: string;
+  dropTargetCategoryPrefix: string;
+  dropMediaOrTextTitle: string;
+  titlePlaceholder: string;
+  titleAria: string;
+  statusAria: string;
+  undoBtn: string;
+  undoTitle: string;
+  redoBtn: string;
+  redoTitle: string;
+  whiteboardBtn: string;
+  whiteboardTitle: string;
+  viewSplit: string;
+  viewEdit: string;
+  viewPreview: string;
+  writingHorizontal: string;
+  writingVertical: string;
+  writingDirectionTitle: string;
+  jumpToStartTitle: string;
+  jumpToEndTitle: string;
+  copyBtn: string;
+  copiedBtn: string;
+  deleteConfirmBtn: string;
+  deleteFileTitle: string;
+  h1Label: string;
+  h2Label: string;
+  bulletLabel: string;
+  checkLabel: string;
+  codeLabel: string;
+  addMediaLabel: string;
+  savingMedia: string;
+  mediaDropHint: string;
+  editorPlaceholder: string;
+  attachedMedia: string;
+  categoryMedia: string;
+  insertLink: string;
+  deleteMediaTitle: string;
+  openExternalUrl: string;
+  enlarge: string;
+  loadingMedia: string;
+  mediaNotFound: string;
+  toggleMediaStripTitle: string;
+  visualBoldLabel: string;
+  visualBoldTitle: string;
+  visualLargeLabel: string;
+  visualLargeTitle: string;
+  visualClearLabel: string;
+  visualClearTitle: string;
+
+  // Bottom Square Action Bar
+  bottomCopy: string;
+  bottomClear: string;
+  bottomPrint: string;
+  bottomOpen: string;
+  bottomOverwrite: string;
+  bottomSaveAs: string;
+
+  // Control Panel
+  controlPanelTitle: string;
+  openControlPanel: string;
+  closeControlPanel: string;
+  dragGripTitle: string;
+  secStatus: string;
+  charsUnit: string;
+  linesUnit: string;
+  secTheme: string;
+  whiteboardOn: string;
+  whiteboardOff: string;
+  secTransform: string;
+  secCleaner: string;
+  cleanHtml: string;
+  cleanMd: string;
+  cleanWhitespace: string;
+  cleanAll: string;
+  secHistory: string;
+  secFindReplace: string;
+  findPlaceholder: string;
+  replacePlaceholder: string;
+  findNextBtn: string;
+  replaceBtn: string;
+  replaceAllBtn: string;
+  clearFindBtn: string;
+  foundNotice: string;
+  notFoundNotice: string;
+  replacedOneNotice: string;
+  replacedCountSuffix: string;
+  secTypography: string;
+  fontSizeLabel: string;
+  fontWeightLabel: string;
+  lineHeightLabel: string;
+  fontMono: string;
+  fontSans: string;
+  fontSerif: string;
+  secBackup: string;
+  backupExportAll: string;
+  backupExporting: string;
+  backupCompareImport: string;
+  backupComparing: string;
+  backupHint: string;
+  secSettings: string;
+  settingsTabMarks: string;
+  settingsTabBackup: string;
+  markColorSubheading: string;
+  toggleSectionTitle: string;
+
+  // Marks & Pins
+  markBtn: string;
+  markCurrentPrefix: string;
+  markNone: string;
+  markClear: string;
+  markSetTitle: string;
+  secMarkColors: string;
+  markAllMono: string;
+  markResetColors: string;
+  markMonoTitle: string;
+  markColorTitle: string;
+  markResetOneTitle: string;
+
+  // Backup Compare & Merge Modal
+  backupModalTitle: string;
+  backupSourceLabel: string;
+  backupExportedAtLabel: string;
+  backupMissingCats: string;
+  backupMissingItems: string;
+  backupMissingMedia: string;
+  backupConflictItems: string;
+  backupIdenticalTotal: string;
+  backupFilterAll: string;
+  backupFilterMissing: string;
+  backupFilterConflict: string;
+  backupFilterIdentical: string;
+  backupSelectMissingOnly: string;
+  backupSelectMissingAndConflict: string;
+  backupClearSelection: string;
+  backupCreateEmptyCats: string;
+  backupBadgeMissing: string;
+  backupBadgeConflict: string;
+  backupBadgeIdentical: string;
+  backupBadgeDir: string;
+  backupBadgeItem: string;
+  backupBadgeMedia: string;
+  backupIncomingNewer: string;
+  backupCurrentNewer: string;
+  backupNothingToShow: string;
+  backupSelectionSummaryPrefix: string;
+  backupExecuteBtn: string;
+  backupExecutingBtn: string;
+
+  // Save As Modal
+  saveAsModalTitle: string;
+  saveAsFormatLabel: string;
+  saveAsFilenameLabel: string;
+  saveAsTimestampLabel: string;
+  saveAsTxtHint: string;
+  saveAsSubmit: string;
+
+  // New Item Modal
+  modalTitle: string;
+  modalTitleLabel: string;
+  modalTitlePlaceholder: string;
+  modalCategoryLabel: string;
+  modalFormatLabel: string;
+  modalAutoCategory: string;
+  modalSubmit: string;
+}
+
+const JA: UiDictionary = {
+  searchPlaceholder: 'タイトル・本文・ファイル名で検索...',
+  clearSearch: '検索をクリア',
+  fontSizeAria: '文字サイズ',
+  sizePrefix: 'SIZE',
+  fontPrefix: 'FONT',
+  themeSwitcherTitle: 'テーマ切り替え',
+  themeCycleTitle: 'クリックでテーマをトグル切替 (BLACK / GRAY / MONO)',
+  themeMenuOpenAria: 'テーマ一覧を開く',
+  openFolder: '作業フォルダを開く',
+  newItem: '新規作成',
+  fullscreenEnter: 'フルスクリーン表示',
+  fullscreenExit: 'フルスクリーン解除',
+  openInNewTab: '別タブで開く',
+  close: '閉じる',
+
+  categoriesTitle: 'カテゴリ',
+  newCategoryTitle: '新規カテゴリフォルダを作成',
+  newCategoryLabel: '新規サブフォルダ名',
+  newCategoryPlaceholder: '例: 新規企画',
+  createBtn: '作成',
+  noCategories: 'サブフォルダがありません。右上の「＋」から作成できます。',
+  deleteCategoryTitle: 'カテゴリフォルダを削除',
+  deleteBtn: '削除',
+  cancelBtn: '取消',
+  categoryRequiredError: 'フォルダ名を入力してください',
+  createFailedError: '作成に失敗しました',
+  selectAllCategoriesTitle: 'すべてのカテゴリを選択 / 解除',
+  moveCatTopTitle: 'カテゴリを一番上へ移動',
+  moveCatUpTitle: 'カテゴリを1つ上へ移動',
+  moveCatDownTitle: 'カテゴリを1つ下へ移動',
+  moveCatBottomTitle: 'カテゴリを一番下へ移動',
+  deleteSelectedCategoriesTitle: '選択したカテゴリを削除',
+  renameCategoryTitle: 'カテゴリ名を編集',
+  saveCategoryNameTitle: 'カテゴリ名を保存',
+  dragCategoryTitle: 'ドラッグしてカテゴリを並び替え',
+  selectModeBtn: 'SELECT',
+  selectModeTitle: '複数選択モードを切り替え',
+  catViewList: 'LIST',
+  catViewTree: 'TREE',
+  catViewPulldown: 'DROP',
+  catViewListTitle: 'リスト表示に切り替え',
+  catViewTreeTitle: 'ツリー表示に切り替え（カテゴリ配下のメモを展開）',
+  catViewPulldownTitle: 'プルダウン表示に切り替え',
+  catPulldownAria: 'カテゴリを選択（プルダウン）',
+  expandAllCats: 'すべて開く',
+  collapseAllCats: 'すべて閉じる',
+  noItemsInCat: 'メモはありません',
+
+  unselected: '未選択',
+  sortAria: '並び替え',
+  sortManual: '手動順',
+  sortUpdated: '更新日時順',
+  sortTitle: 'タイトル順',
+  sortStatus: 'ステータス順',
+  newFileInCatTitle: 'このカテゴリに新規ファイルを作成',
+  selectAllTitle: 'すべて選択 / 解除',
+  moveTopTitle: '一番上へ移動',
+  moveUpTitle: '1つ上へ移動',
+  moveDownTitle: '1つ下へ移動',
+  moveBottomTitle: '一番下へ移動',
+  deleteSelectedTitle: '選択した項目を削除',
+  deleteSelectedConfirm: '削除確定',
+  editTitleTitle: 'タイトルを編集',
+  saveTitleTitle: 'タイトルを保存',
+  cancelEditTitle: '編集をキャンセル',
+  batchMarkTitle: '選択中のメモのマークを一括変更',
+  batchMarkCountSuffix: '件',
+  filterAll: 'すべて',
+  statusMap: {
+    未着手: '未着手',
+    作業中: '作業中',
+    完了: '完了',
+  },
+  selectCategoryPrompt: '左カラムからカテゴリを選択してください。',
+  noMatchingFiles: '条件に一致するファイルが見つかりません。',
+  noFilesInFolder: 'このフォルダにはまだファイルがありません。',
+  createNewIdea: '新規アイデアを作成',
+
+  emptyTitle: 'アイテムが選択されていません',
+  emptyDesc:
+    '中央カラムからノートを選択するか、新しいアイデアを作成してください。画像や動画の貼り付け（Ctrl+V / ドラッグ＆ドロップ）にも対応しています。',
+  dropToSaveTitle: '画像・動画をドロップして保存',
+  dropToSaveTarget: '保存先',
+  dropTextFilesTitle: 'テキストファイルをドロップして追加',
+  dropTextFilesHint: '対応形式: .txt / .md / .json などのテキストファイル',
+  dropTargetCategoryPrefix: '追加先カテゴリ',
+  dropMediaOrTextTitle: 'メディア保存 / テキストファイル追加',
+  titlePlaceholder: 'タイトルを入力...',
+  titleAria: 'タイトル',
+  statusAria: 'ステータス',
+  undoBtn: '戻る',
+  undoTitle: '元に戻す (Undo)',
+  redoBtn: '進む',
+  redoTitle: 'やり直す (Redo)',
+  whiteboardBtn: '白板',
+  whiteboardTitle: 'エディタ部分の白地/テーマ地を切り替え（ホワイトボードモード）',
+  viewSplit: '分割',
+  viewEdit: '編集',
+  viewPreview: 'プレビュー',
+  writingHorizontal: '横',
+  writingVertical: '縦',
+  writingDirectionTitle: '横書き / 縦書きを切り替え（エディタ・プレビュー共通）',
+  jumpToStartTitle: '一番前（先頭）へ移動',
+  jumpToEndTitle: '一番後ろ（末尾）へ移動',
+  copyBtn: 'コピー',
+  copiedBtn: 'コピー完了',
+  deleteConfirmBtn: '削除確定',
+  deleteFileTitle: 'ファイルを削除',
+  h1Label: 'H1',
+  h2Label: 'H2',
+  bulletLabel: '箇条書き',
+  checkLabel: 'チェック',
+  codeLabel: 'コード',
+  addMediaLabel: '画像・動画を追加',
+  savingMedia: '保存中...',
+  mediaDropHint: 'Ctrl+V またはドラッグ＆ドロップでメディア保存',
+  editorPlaceholder:
+    'ここにテキストを入力してください（画像・動画はCtrl+Vまたはドラッグ＆ドロップで保存可能）',
+  attachedMedia: '添付メディア',
+  categoryMedia: 'カテゴリ内メディア',
+  insertLink: '挿入',
+  deleteMediaTitle: 'このメディアを削除',
+  openExternalUrl: '外部リンクを開く',
+  enlarge: '拡大表示',
+  loadingMedia: 'メディアを読み込み中...',
+  mediaNotFound: '見つかりません',
+  toggleMediaStripTitle: 'カテゴリー内メディアの表示 / 非表示を切り替え',
+  visualBoldLabel: '太字',
+  visualBoldTitle: '選択文字を見た目だけ太字にする（保存ファイルはプレーンテキストのまま）',
+  visualLargeLabel: '大',
+  visualLargeTitle: '選択文字を見た目だけ大きくする（保存ファイルはプレーンテキストのまま）',
+  visualClearLabel: '解除',
+  visualClearTitle: '選択範囲（未選択時は全体）の見た目書式を解除',
+
+  bottomCopy: 'コピー',
+  bottomClear: 'クリア',
+  bottomPrint: '印刷',
+  bottomOpen: 'ファイルを開く',
+  bottomOverwrite: '上書き保存',
+  bottomSaveAs: '別名保存',
+
+  controlPanelTitle: 'CONTROL PANEL',
+  openControlPanel: '編集ツールパネルを開く',
+  closeControlPanel: 'パネルを閉じる',
+  dragGripTitle: 'ドラッグして項目を並び替え',
+  secStatus: '01. ステータス',
+  charsUnit: '文字',
+  linesUnit: '行',
+  secTheme: '02. テーマ切替',
+  whiteboardOn: '白板 ON',
+  whiteboardOff: '白板 OFF',
+  secTransform: '02. テキスト変換',
+  secCleaner: '03. テキスト整形',
+  cleanHtml: 'HTML除去',
+  cleanMd: 'MD除去',
+  cleanWhitespace: '空白・改行整理',
+  cleanAll: '一括クリーン',
+  secHistory: '04. 履歴・区切り線',
+  secFindReplace: '05. 検索・置換',
+  findPlaceholder: '検索文字列...',
+  replacePlaceholder: '置換後の文字列...',
+  findNextBtn: '次へ',
+  replaceBtn: '置換',
+  replaceAllBtn: '全置換',
+  clearFindBtn: 'クリア',
+  foundNotice: '検出',
+  notFoundNotice: '該当なし',
+  replacedOneNotice: '1件置換',
+  replacedCountSuffix: '件置換',
+  secTypography: '06. 文字設定',
+  fontSizeLabel: '文字サイズ',
+  fontWeightLabel: '文字の太さ',
+  lineHeightLabel: '行間',
+  fontMono: '等幅',
+  fontSans: 'ゴシック',
+  fontSerif: '明朝',
+  secBackup: '08. バックアップ / 同期',
+  backupExportAll: '全体エクスポート',
+  backupExporting: '書き出し中...',
+  backupCompareImport: '比較インポート',
+  backupComparing: '比較解析中...',
+  backupHint: '全カテゴリ・メモ・画像動画を1つのJSONに保存し、他PCデータと差分比較して不足分を取り込めます。',
+  secSettings: '07. 設定',
+  settingsTabMarks: 'カラー設定',
+  settingsTabBackup: 'システム設定',
+  markColorSubheading: 'マークカラー',
+  toggleSectionTitle: '折りたたみ / 展開',
+
+  markBtn: 'マーク',
+  markCurrentPrefix: '現在',
+  markNone: 'なし',
+  markClear: 'マークを解除',
+  markSetTitle: 'マーク・ピン留めを設定',
+  secMarkColors: '07. マークアイコン色設定',
+  markAllMono: '全単色',
+  markResetColors: '初期色',
+  markMonoTitle: '単色切替',
+  markColorTitle: 'アイコン色を選択',
+  markResetOneTitle: '初期色に戻す',
+
+  backupModalTitle: '全体データの比較・差分インポート',
+  backupSourceLabel: '出力元',
+  backupExportedAtLabel: '出力日時',
+  backupMissingCats: '不足カテゴリ',
+  backupMissingItems: '不足メモ',
+  backupMissingMedia: '不足メディア',
+  backupConflictItems: '差分あり',
+  backupIdenticalTotal: '一致済',
+  backupFilterAll: 'すべて',
+  backupFilterMissing: '不足のみ',
+  backupFilterConflict: '差分あり',
+  backupFilterIdentical: '一致',
+  backupSelectMissingOnly: '不足のみ選択',
+  backupSelectMissingAndConflict: '不足＋差分も上書き',
+  backupClearSelection: '選択解除',
+  backupCreateEmptyCats: '空の不足カテゴリも作成する',
+  backupBadgeMissing: '不足・追加',
+  backupBadgeConflict: '差分あり',
+  backupBadgeIdentical: '一致',
+  backupBadgeDir: 'カテゴリ',
+  backupBadgeItem: 'メモ',
+  backupBadgeMedia: 'メディア',
+  backupIncomingNewer: '取込側が新しい',
+  backupCurrentNewer: '現在側が新しい',
+  backupNothingToShow: '該当する項目はありません。',
+  backupSelectionSummaryPrefix: '実行予定',
+  backupExecuteBtn: '選択分を取り込む',
+  backupExecutingBtn: '取り込み中...',
+
+  saveAsModalTitle: '別名で保存 (エクスポート)',
+  saveAsFormatLabel: '保存形式',
+  saveAsFilenameLabel: 'ファイル名',
+  saveAsTimestampLabel: '日時プレフィックス (YYYYMMDD_HHMM_) を付与',
+  saveAsTxtHint: 'Square Editor・Log Viewer 互換の標準テキスト（.txt）で書き出します。',
+  saveAsSubmit: '保存する',
+
+  modalTitle: '新規アイデア・メモ作成',
+  modalTitleLabel: 'タイトル（ファイル名にも使用）',
+  modalTitlePlaceholder: '例: 動画生成フロー改善案',
+  modalCategoryLabel: '保存先カテゴリ',
+  modalFormatLabel: 'ファイル形式',
+  modalAutoCategory: '未整理（自動作成）',
+  modalSubmit: '作成する',
+};
+
+const EN: UiDictionary = {
+  searchPlaceholder: 'Search title, content, or filename...',
+  clearSearch: 'Clear search',
+  fontSizeAria: 'Font Size',
+  sizePrefix: 'SIZE',
+  fontPrefix: 'FONT',
+  themeSwitcherTitle: 'THEME SWITCH',
+  themeCycleTitle: 'Click to toggle theme (BLACK / GRAY / MONO)',
+  themeMenuOpenAria: 'Open theme list',
+  openFolder: 'OPEN FOLDER',
+  newItem: 'NEW FILE',
+  fullscreenEnter: 'Fullscreen',
+  fullscreenExit: 'Exit Fullscreen',
+  openInNewTab: 'Open in New Tab',
+  close: 'Close',
+
+  categoriesTitle: 'CATEGORIES',
+  newCategoryTitle: 'Create new category folder',
+  newCategoryLabel: 'New Subfolder Name',
+  newCategoryPlaceholder: 'e.g. New Ideas',
+  createBtn: 'Create',
+  noCategories: 'No subfolders found. Click "+" above to create one.',
+  deleteCategoryTitle: 'Delete category folder',
+  deleteBtn: 'Delete',
+  cancelBtn: 'Cancel',
+  categoryRequiredError: 'Please enter a folder name',
+  createFailedError: 'Failed to create folder',
+  selectAllCategoriesTitle: 'Select All / Deselect Categories',
+  moveCatTopTitle: 'Move Category to Top',
+  moveCatUpTitle: 'Move Category Up',
+  moveCatDownTitle: 'Move Category Down',
+  moveCatBottomTitle: 'Move Category to Bottom',
+  deleteSelectedCategoriesTitle: 'Delete Selected Categories',
+  renameCategoryTitle: 'Rename Category',
+  saveCategoryNameTitle: 'Save Category Name',
+  dragCategoryTitle: 'Drag to reorder category',
+  selectModeBtn: 'SELECT',
+  selectModeTitle: 'Toggle multi-select mode',
+  catViewList: 'LIST',
+  catViewTree: 'TREE',
+  catViewPulldown: 'DROP',
+  catViewListTitle: 'Switch to List View',
+  catViewTreeTitle: 'Switch to Tree View (expandable notes)',
+  catViewPulldownTitle: 'Switch to Pulldown View',
+  catPulldownAria: 'Select category pulldown',
+  expandAllCats: 'EXPAND ALL',
+  collapseAllCats: 'COLLAPSE ALL',
+  noItemsInCat: 'No notes',
+
+  unselected: 'Unselected',
+  sortAria: 'Sort items',
+  sortManual: 'Manual',
+  sortUpdated: 'Updated',
+  sortTitle: 'Title',
+  sortStatus: 'Status',
+  newFileInCatTitle: 'Create new file in this category',
+  selectAllTitle: 'Select All / Deselect',
+  moveTopTitle: 'Move to Top',
+  moveUpTitle: 'Move Up',
+  moveDownTitle: 'Move Down',
+  moveBottomTitle: 'Move to Bottom',
+  deleteSelectedTitle: 'Delete Selected',
+  deleteSelectedConfirm: 'Confirm',
+  editTitleTitle: 'Edit Title',
+  saveTitleTitle: 'Save Title',
+  cancelEditTitle: 'Cancel Edit',
+  batchMarkTitle: 'Batch change mark for selected notes',
+  batchMarkCountSuffix: ' selected',
+  filterAll: 'ALL',
+  statusMap: {
+    未着手: 'TODO',
+    作業中: 'WIP',
+    完了: 'DONE',
+  },
+  selectCategoryPrompt: 'Select a category from the left column.',
+  noMatchingFiles: 'No matching files found.',
+  noFilesInFolder: 'No files in this folder yet.',
+  createNewIdea: 'New Idea',
+
+  emptyTitle: 'No Item Selected',
+  emptyDesc:
+    'Select a note from the middle column or create a new item. You can also paste (Ctrl+V) or drag & drop images and videos.',
+  dropToSaveTitle: 'Drop Media to Save',
+  dropToSaveTarget: 'Target',
+  dropTextFilesTitle: 'Drop Text Files to Add',
+  dropTextFilesHint: 'Supported: .txt / .md / .json and plain text files',
+  dropTargetCategoryPrefix: 'Target Category',
+  dropMediaOrTextTitle: 'Drop Media to Save or Text Files to Import',
+  titlePlaceholder: 'Enter title...',
+  titleAria: 'Title',
+  statusAria: 'Status',
+  undoBtn: 'UNDO',
+  undoTitle: 'Undo',
+  redoBtn: 'REDO',
+  redoTitle: 'Redo',
+  whiteboardBtn: 'BOARD',
+  whiteboardTitle: 'Toggle Whiteboard mode (black text on white canvas)',
+  viewSplit: 'SPLIT',
+  viewEdit: 'EDIT',
+  viewPreview: 'PREVIEW',
+  writingHorizontal: 'HOR',
+  writingVertical: 'VER',
+  writingDirectionTitle: 'Toggle Horizontal / Vertical writing mode (Editor & Preview)',
+  jumpToStartTitle: 'Jump to Start',
+  jumpToEndTitle: 'Jump to End',
+  copyBtn: 'COPY',
+  copiedBtn: 'COPIED',
+  deleteConfirmBtn: 'CONFIRM',
+  deleteFileTitle: 'Delete file',
+  h1Label: 'H1',
+  h2Label: 'H2',
+  bulletLabel: 'List',
+  checkLabel: 'Check',
+  codeLabel: 'Code',
+  addMediaLabel: 'Add Media',
+  savingMedia: 'Saving...',
+  mediaDropHint: 'Paste (Ctrl+V) or drag & drop images/videos',
+  editorPlaceholder:
+    'Type text here... (Paste or drag & drop images/videos to save in assets/)',
+  attachedMedia: 'ATTACHED MEDIA',
+  categoryMedia: 'FOLDER MEDIA',
+  insertLink: 'INSERT',
+  deleteMediaTitle: 'Delete media file',
+  openExternalUrl: 'Open URL',
+  enlarge: 'EXPAND',
+  loadingMedia: 'Loading media...',
+  mediaNotFound: 'Not found',
+  toggleMediaStripTitle: 'Show / Hide Category Media',
+  visualBoldLabel: 'BOLD',
+  visualBoldTitle: 'Visually bold selected text (saved file stays plain text)',
+  visualLargeLabel: 'LARGE',
+  visualLargeTitle: 'Visually enlarge selected text (saved file stays plain text)',
+  visualClearLabel: 'CLEAR',
+  visualClearTitle: 'Clear visual formatting on selection (or all if none selected)',
+
+  bottomCopy: 'COPY',
+  bottomClear: 'CLEAR',
+  bottomPrint: 'PRINT',
+  bottomOpen: 'OPEN',
+  bottomOverwrite: 'OVERWRITE',
+  bottomSaveAs: 'SAVE AS',
+
+  controlPanelTitle: 'CONTROL PANEL',
+  openControlPanel: 'Open Control Panel',
+  closeControlPanel: 'Close Panel',
+  dragGripTitle: 'Drag to reorder section',
+  secStatus: '01. STATUS',
+  charsUnit: 'CHARS',
+  linesUnit: 'LINES',
+  secTheme: '02. THEME BANK',
+  whiteboardOn: 'BOARD ON',
+  whiteboardOff: 'BOARD OFF',
+  secTransform: '02. TRANSFORM ENGINE',
+  secCleaner: '03. CLEANER',
+  cleanHtml: 'STRIP HTML',
+  cleanMd: 'STRIP MD',
+  cleanWhitespace: 'TIDY SPACE',
+  cleanAll: 'CLEAN ALL',
+  secHistory: '04. LINE & DIVIDERS',
+  secFindReplace: '05. FIND / REPLACE',
+  findPlaceholder: 'Find text...',
+  replacePlaceholder: 'Replace with...',
+  findNextBtn: 'NEXT',
+  replaceBtn: 'REP',
+  replaceAllBtn: 'ALL',
+  clearFindBtn: 'CLR',
+  foundNotice: 'FOUND',
+  notFoundNotice: 'NONE',
+  replacedOneNotice: '1 REPLACED',
+  replacedCountSuffix: ' REPLACED',
+  secTypography: '06. TYPOGRAPHY',
+  fontSizeLabel: 'FONT SIZE',
+  fontWeightLabel: 'FONT WEIGHT',
+  lineHeightLabel: 'LINE HEIGHT',
+  fontMono: 'MONO',
+  fontSans: 'GOTHIC',
+  fontSerif: 'MINCHO',
+  secBackup: '08. BACKUP & SYNC',
+  backupExportAll: 'EXPORT ALL',
+  backupExporting: 'EXPORTING...',
+  backupCompareImport: 'COMPARE IMPORT',
+  backupComparing: 'ANALYZING...',
+  backupHint: 'Export all categories, notes, and media as JSON, or compare with another PC backup to merge missing items.',
+  secSettings: '07. SETTINGS',
+  settingsTabMarks: 'COLOR SETTINGS',
+  settingsTabBackup: 'SYSTEM SETTINGS',
+  markColorSubheading: 'MARK COLOR',
+  toggleSectionTitle: 'Collapse / Expand',
+
+  markBtn: 'MARK',
+  markCurrentPrefix: 'Current',
+  markNone: 'None',
+  markClear: 'Clear Mark',
+  markSetTitle: 'Set Mark / Pin',
+  secMarkColors: '07. MARK ICON COLORS',
+  markAllMono: 'ALL MONO',
+  markResetColors: 'RESET',
+  markMonoTitle: 'Toggle Monochrome',
+  markColorTitle: 'Pick Icon Color',
+  markResetOneTitle: 'Reset to Default',
+
+  backupModalTitle: 'Compare & Merge Workspace Backup',
+  backupSourceLabel: 'Source',
+  backupExportedAtLabel: 'Exported',
+  backupMissingCats: 'Missing Folders',
+  backupMissingItems: 'Missing Notes',
+  backupMissingMedia: 'Missing Media',
+  backupConflictItems: 'Modified',
+  backupIdenticalTotal: 'Matched',
+  backupFilterAll: 'ALL',
+  backupFilterMissing: 'MISSING',
+  backupFilterConflict: 'DIFF',
+  backupFilterIdentical: 'MATCHED',
+  backupSelectMissingOnly: 'Missing Only',
+  backupSelectMissingAndConflict: 'Missing + Overwrite Diff',
+  backupClearSelection: 'Clear',
+  backupCreateEmptyCats: 'Also create empty missing categories',
+  backupBadgeMissing: 'MISSING',
+  backupBadgeConflict: 'DIFF',
+  backupBadgeIdentical: 'MATCHED',
+  backupBadgeDir: 'FOLDER',
+  backupBadgeItem: 'NOTE',
+  backupBadgeMedia: 'MEDIA',
+  backupIncomingNewer: 'Backup is newer',
+  backupCurrentNewer: 'Local is newer',
+  backupNothingToShow: 'No items match this filter.',
+  backupSelectionSummaryPrefix: 'Queue',
+  backupExecuteBtn: 'Apply Import',
+  backupExecutingBtn: 'Importing...',
+
+  saveAsModalTitle: 'Save As (Export File)',
+  saveAsFormatLabel: 'Format',
+  saveAsFilenameLabel: 'File Name',
+  saveAsTimestampLabel: 'Include Date & Time Prefix (YYYYMMDD_HHMM_)',
+  saveAsTxtHint: 'Exports clean UTF-8 plain text (.txt) compatible with Square Editor & Log Viewer.',
+  saveAsSubmit: 'Save File',
+
+  modalTitle: 'Create New Item',
+  modalTitleLabel: 'Title (also used as filename)',
+  modalTitlePlaceholder: 'e.g. Video Workflow Spec',
+  modalCategoryLabel: 'Target Category',
+  modalFormatLabel: 'File Format',
+  modalAutoCategory: 'Unsorted (Auto-create)',
+  modalSubmit: 'Create',
+};
+
+export function getDict(lang: AppLanguage): UiDictionary {
+  return lang === 'en' ? EN : JA;
+}
