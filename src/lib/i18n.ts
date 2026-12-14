@@ -158,6 +158,9 @@ export interface UiDictionary {
   cleanMd: string;
   cleanWhitespace: string;
   cleanAll: string;
+  cleanChat: string;
+  cleanChatShort: string;
+  cleanChatTitle: string;
   secHistory: string;
   secFindReplace: string;
   findPlaceholder: string;
@@ -408,6 +411,9 @@ const JA: UiDictionary = {
   cleanMd: 'MD除去',
   cleanWhitespace: '空白・改行整理',
   cleanAll: '一括クリーン',
+  cleanChat: 'CHAT（チャットログ整形）',
+  cleanChatShort: 'CHAT',
+  cleanChatTitle: '選択範囲（未選択時は全文）のチャットログを読みやすく整形（Undo対応）',
   secHistory: '04. 履歴・区切り線',
   secFindReplace: '05. 検索・置換',
   findPlaceholder: '検索文字列...',
@@ -654,6 +660,9 @@ const EN: UiDictionary = {
   cleanMd: 'STRIP MD',
   cleanWhitespace: 'TIDY SPACE',
   cleanAll: 'CLEAN ALL',
+  cleanChat: 'CHAT (FORMAT LOG)',
+  cleanChatShort: 'CHAT',
+  cleanChatTitle: 'Format copied chat log for selection or entire note (Undoable)',
   secHistory: '04. LINE & DIVIDERS',
   secFindReplace: '05. FIND / REPLACE',
   findPlaceholder: 'Find text...',

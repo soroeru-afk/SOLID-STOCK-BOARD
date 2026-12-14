@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   GripVertical,
+  MessageSquare,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -108,7 +109,7 @@ interface ControlPanelProps {
   onUndo: () => void;
   onRedo: () => void;
   onTransformText: (mode: 'case' | 'width' | 'kana') => void;
-  onCleanText: (mode: 'html' | 'md' | 'whitespace' | 'all') => void;
+  onCleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
   onInsertDivider: (divider: string) => void;
   onFindNext: (query: string) => boolean;
   onReplaceOne: (findQuery: string, replaceWith: string) => boolean;
@@ -535,6 +536,17 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   className="border border-[var(--border-main)] bg-[var(--bg-input)] py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
                 >
                   {dict.cleanAll}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasActiveItem}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onCleanText('chat')}
+                  title={dict.cleanChatTitle}
+                  className="col-span-2 flex items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-input)] py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <MessageSquare className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                  <span>{dict.cleanChat}</span>
                 </button>
               </div>
             )}

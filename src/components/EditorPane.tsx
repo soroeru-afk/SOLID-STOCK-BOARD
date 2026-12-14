@@ -21,6 +21,7 @@ import {
   Heading2,
   ImagePlus,
   List,
+  MessageSquare,
   Plus,
   Printer,
   RemoveFormatting,
@@ -68,6 +69,7 @@ import {
 import {
   cleanAllText,
   cleanWhitespaceAndBreaks,
+  formatChatLog,
   stripHtmlTags,
   stripMarkdownSyntax,
   toggleCase,
@@ -79,7 +81,7 @@ import { UiDictionary } from '../lib/i18n';
 export interface EditorPaneHandle {
   insertDivider: (divider: string) => void;
   transformText: (mode: 'case' | 'width' | 'kana') => void;
-  cleanText: (mode: 'html' | 'md' | 'whitespace' | 'all') => void;
+  cleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
   findNext: (query: string) => boolean;
   replaceOne: (findQuery: string, replaceWith: string) => boolean;
   replaceAll: (findQuery: string, replaceWith: string) => number;
@@ -342,15 +344,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         onStatusNotify(`TRANSFORM: ${mode.toUpperCase()}`);
       },
 
-      cleanText(mode: 'html' | 'md' | 'whitespace' | 'all') {
-        if (!item) return;
-        let next = item.body;
-        if (mode === 'html') next = stripHtmlTags(next);
-        else if (mode === 'md') next = stripMarkdownSyntax(next);
-        else if (mode === 'whitespace') next = cleanWhitespaceAndBreaks(next);
-        else next = cleanAllText(next);
-        pushHistoryAndApply(next);
-        onStatusNotify(`CLEAN: ${mode.toUpperCase()}`);
+      cleanText(mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') {
+        runCleanText(mode);
       },
 
       findNext(query: string): boolean {
@@ -614,6 +609,37 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         setCopied(true);
         setTimeout(() => setCopied(false), 1800);
       }
+    };
+
+    const runCleanText = (
+      mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat'
+    ) => {
+      if (mode === 'chat') {
+        const el = bodyEditorRef.current;
+        const sel = el?.getSelection();
+        if (el && sel && sel.start !== sel.end) {
+          const { start, end } = sel;
+          const selected = item.body.slice(start, end);
+          const converted = formatChatLog(selected);
+          const next =
+            item.body.slice(0, start) + converted + item.body.slice(end);
+          el.setSelection(start, start + converted.length, true);
+          pushHistoryAndApply(next);
+          onStatusNotify('CHAT FORMATTED (SELECTION)');
+        } else {
+          pushHistoryAndApply(formatChatLog(item.body));
+          onStatusNotify('CHAT FORMATTED');
+        }
+        return;
+      }
+
+      let next = item.body;
+      if (mode === 'html') next = stripHtmlTags(next);
+      else if (mode === 'md') next = stripMarkdownSyntax(next);
+      else if (mode === 'whitespace') next = cleanWhitespaceAndBreaks(next);
+      else next = cleanAllText(next);
+      pushHistoryAndApply(next);
+      onStatusNotify(`CLEAN: ${mode.toUpperCase()}`);
     };
 
     const handleClearBody = () => {
@@ -1101,6 +1127,20 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
               >
                 <RemoveFormatting className="h-3 w-3" />
                 <span>{dict.visualClearLabel}</span>
+              </button>
+
+              <span className="mx-1 h-4 w-px bg-[var(--border-main)]" />
+
+              <button
+                type="button"
+                disabled={!item.body}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runCleanText('chat')}
+                title={dict.cleanChatTitle}
+                className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap disabled:opacity-35"
+              >
+                <MessageSquare className="h-3 w-3 text-[var(--accent)]" />
+                <span>{dict.cleanChatShort}</span>
               </button>
 
               <input
