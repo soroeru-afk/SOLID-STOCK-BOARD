@@ -316,6 +316,19 @@ export default function App() {
   );
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-theme', settings.theme);
+    const themeColorMap: Record<AppTheme, string> = {
+      black: '#090B0E',
+      gray: '#CFCFCF',
+      mono: '#FFFFFF',
+    };
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute('content', themeColorMap[settings.theme]);
+    }
+  }, [settings.theme]);
+
+  useEffect(() => {
     if (!themeDropdownOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (

@@ -23,7 +23,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: './',
+          id: 'solid-stock-board-app',
           name: 'SOLID STOCK BOARD',
           short_name: 'STOCK BOARD',
           description:

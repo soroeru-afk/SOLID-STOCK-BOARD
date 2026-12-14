@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { initKvStore } from './lib/kvStore.ts';
+import { initPwaInitialWindowSize } from './pwaWindowResize.ts';
 import './index.css';
 
 function registerServiceWorker() {
@@ -25,6 +26,7 @@ function registerServiceWorker() {
 }
 
 async function bootstrap() {
+  initPwaInitialWindowSize('solid-stock-board:pwa-initial-sized-v1');
   // Preload SolidStockBoardDB (IndexedDB) into sync memory cache & migrate localStorage before React mounts
   await initKvStore();
   registerServiceWorker();
