@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { VisualTextMark, WritingDirection } from '../types/workspace';
 import { buildVisualSegments, getSelectionVisualState } from '../lib/visualMarks';
+import { findMatchRanges } from '../lib/searchHighlight';
 import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
 
 export interface VisualTextEditorHandle {
@@ -29,8 +30,10 @@ interface VisualTextEditorProps {
   fontSize: number;
   fontWeight: number;
   lineHeight: number;
+  inkOpacity?: number;
   fontClass: string;
   isWhiteboard: boolean;
+  highlightQuery?: string;
   writingDirection?: WritingDirection;
   placeholder: string;
   jumpToStartTitle?: string;
@@ -237,8 +240,10 @@ export const VisualTextEditor = forwardRef<
       fontSize,
       fontWeight,
       lineHeight,
+      inkOpacity = 100,
       fontClass,
       isWhiteboard,
+      highlightQuery = '',
       writingDirection = 'horizontal',
       placeholder,
       jumpToStartTitle = '一番前へ移動',
@@ -320,6 +325,8 @@ export const VisualTextEditor = forwardRef<
           value,
           marks,
           fontSize,
+          highlightQuery: highlightQuery.trim().toLowerCase(),
+          isWhiteboard,
         });
 
         const currentInfo = collectDomTextInfo(el);
@@ -359,11 +366,56 @@ export const VisualTextEditor = forwardRef<
 
         const frag = document.createDocumentFragment();
         const segments = buildVisualSegments(value, marks);
+        const hitRanges = findMatchRanges(value, highlightQuery);
+        const hitClass = isWhiteboard
+          ? 'ssb-search-hit ssb-search-hit-wb'
+          : 'ssb-search-hit ssb-search-hit-dark';
         const largePx = Math.round(fontSize * 1.35);
 
+        const appendWithHits = (
+          parent: Node,
+          text: string,
+          segStart: number
+        ) => {
+          if (hitRanges.length === 0) {
+            parent.appendChild(document.createTextNode(text));
+            return;
+          }
+          const segEnd = segStart + text.length;
+          let cursor = segStart;
+          for (const hr of hitRanges) {
+            if (hr.end <= cursor) continue;
+            if (hr.start >= segEnd) break;
+            const overlapStart = Math.max(cursor, hr.start);
+            const overlapEnd = Math.min(segEnd, hr.end);
+            if (overlapStart > cursor) {
+              parent.appendChild(
+                document.createTextNode(
+                  text.slice(cursor - segStart, overlapStart - segStart)
+                )
+              );
+            }
+            const hitSpan = document.createElement('span');
+            hitSpan.dataset.searchHit = 'true';
+            hitSpan.className = hitClass;
+            hitSpan.textContent = text.slice(
+              overlapStart - segStart,
+              overlapEnd - segStart
+            );
+            parent.appendChild(hitSpan);
+            cursor = overlapEnd;
+          }
+          if (cursor < segEnd) {
+            parent.appendChild(
+              document.createTextNode(text.slice(cursor - segStart))
+            );
+          }
+        };
+
+        let segOffset = 0;
         for (const seg of segments) {
           if (!seg.bold && !seg.large) {
-            frag.appendChild(document.createTextNode(seg.text));
+            appendWithHits(frag, seg.text, segOffset);
           } else {
             const span = document.createElement('span');
             span.dataset.visual = 'true';
@@ -373,9 +425,10 @@ export const VisualTextEditor = forwardRef<
             if (seg.large) {
               span.style.fontSize = `${largePx}px`;
             }
-            span.textContent = seg.text;
+            appendWithHits(span, seg.text, segOffset);
             frag.appendChild(span);
           }
+          segOffset += seg.text.length;
         }
 
         if (value === '' || value.endsWith('\n')) {
@@ -411,7 +464,17 @@ export const VisualTextEditor = forwardRef<
         }
         requestAnimationFrame(measureScroll);
       },
-      [value, marks, fontSize, itemId, isVertical, emitSelectionInfo, measureScroll]
+      [
+        value,
+        marks,
+        fontSize,
+        highlightQuery,
+        isWhiteboard,
+        itemId,
+        isVertical,
+        emitSelectionInfo,
+        measureScroll,
+      ]
     );
 
     useLayoutEffect(() => {
@@ -601,10 +664,20 @@ export const VisualTextEditor = forwardRef<
       }
     };
 
+    const normalizedOpacity = Math.min(100, Math.max(30, inkOpacity));
+    const resolvedInkColor =
+      normalizedOpacity < 100
+        ? isWhiteboard
+          ? `rgba(0, 0, 0, ${normalizedOpacity / 100})`
+          : `color-mix(in srgb, var(--text-primary) ${normalizedOpacity}%, transparent)`
+        : undefined;
+
     const writingStyle: React.CSSProperties = {
       fontSize: `${fontSize}px`,
       fontWeight,
       lineHeight,
+      color: resolvedInkColor,
+      caretColor: isWhiteboard ? '#000000' : 'var(--text-primary)',
       writingMode: isVertical ? 'vertical-rl' : 'horizontal-tb',
       textOrientation: isVertical ? 'mixed' : undefined,
     };

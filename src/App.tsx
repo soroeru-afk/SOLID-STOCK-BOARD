@@ -40,6 +40,7 @@ import {
 } from './lib/workspaceFs';
 import {
   buildSaveAsFileName,
+  extractMediaReferences,
   extractPreviewText,
   getExtension,
   hasHtmlTitleTag,
@@ -80,6 +81,7 @@ import {
   LOCAL_EDGE_VOICE_OPTIONS,
   TtsVoiceOption,
 } from './lib/localEdgeTts';
+import { itemMatchesSearch } from './lib/searchHighlight';
 
 const STATUS_RANK: Record<ItemStatus, number> = {
   作業中: 0,
@@ -101,6 +103,7 @@ const DEFAULT_SETTINGS: EditorSettings = {
   fontSize: 15,
   fontWeight: 400,
   lineHeight: 1.7,
+  inkOpacity: 100,
   fontFamily: 'mono',
   categoryFontSize: 13,
   itemTitleFontSize: 13,
@@ -205,6 +208,7 @@ export default function App({ initialWorkspace }: AppProps) {
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
   const [statusFilter, setStatusFilter] = useState<ItemStatus | 'すべて'>('すべて');
   const [sortOption, setSortOption] = useState<SortOption>('manual');
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
@@ -255,7 +259,7 @@ export default function App({ initialWorkspace }: AppProps) {
       return {};
     }
   });
-  const [viewMode, setViewMode] = useState<EditorViewMode>('edit');
+  const [viewMode, setViewMode] = useState<EditorViewMode>('preview');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [canUndo, setCanUndo] = useState(false);
@@ -340,6 +344,24 @@ export default function App({ initialWorkspace }: AppProps) {
   const overwriteTimerRef = useRef<number | null>(null);
   const lastCheckedIdRef = useRef<string | null>(null);
   const lastCheckedCategoryRef = useRef<string | null>(null);
+  const selectedCategoryRef = useRef<string | null>(selectedCategory);
+  selectedCategoryRef.current = selectedCategory;
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const statusFilterRef = useRef(statusFilter);
+  statusFilterRef.current = statusFilter;
+  const sortOptionRef = useRef(sortOption);
+  sortOptionRef.current = sortOption;
+  const sortItemsListRef = useRef<
+    (
+      list: WorkspaceItem[],
+      mode: SortOption,
+      categoryName: string | null
+    ) => WorkspaceItem[]
+  >((list) => list);
+  const handleSelectItemRef = useRef<(item: WorkspaceItem) => Promise<void>>(
+    async () => {}
+  );
 
   const dict = useMemo(() => getDict(settings.lang), [settings.lang]);
 
@@ -454,6 +476,7 @@ export default function App({ initialWorkspace }: AppProps) {
         activeBackend.listItems(categoryName),
         activeBackend.listCategoryMedia(categoryName),
       ]);
+      if (selectedCategoryRef.current !== categoryName) return;
       setItems(loadedItems);
       setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
       setCategoryMedia(loadedMedia);
@@ -461,6 +484,24 @@ export default function App({ initialWorkspace }: AppProps) {
         prev.filter((id) => loadedItems.some((it) => it.id === id))
       );
       setSelectedItemId((prev) => {
+        const q = searchQueryRef.current.trim();
+        const activeStatus = statusFilterRef.current;
+        if (q.length > 0 || activeStatus !== 'すべて') {
+          const filtered = loadedItems.filter((it) => {
+            if (activeStatus !== 'すべて' && it.status !== activeStatus) {
+              return false;
+            }
+            if (!q) return true;
+            return itemMatchesSearch(it, q);
+          });
+          const sortedMatches = sortItemsListRef.current(
+            filtered,
+            sortOptionRef.current,
+            categoryName
+          );
+          if (prev && sortedMatches.some((it) => it.id === prev)) return prev;
+          return sortedMatches[0]?.id ?? null;
+        }
         if (prev && loadedItems.some((it) => it.id === prev)) return prev;
         return loadedItems[0]?.id ?? null;
       });
@@ -949,6 +990,7 @@ export default function App({ initialWorkspace }: AppProps) {
   const handleSelectCategory = async (name: string) => {
     if (!backend || name === selectedCategory) return;
     await flushPendingSave();
+    selectedCategoryRef.current = name;
     setSelectedCategory(name);
     await loadCategoryContents(backend, name);
   };
@@ -966,11 +1008,13 @@ export default function App({ initialWorkspace }: AppProps) {
       return;
     }
     await flushPendingSave();
-    setSelectedCategory(categoryName);
+    selectedCategoryRef.current = categoryName;
     const [loadedItems, loadedMedia] = await Promise.all([
       backend.listItems(categoryName),
       backend.listCategoryMedia(categoryName),
     ]);
+    if (selectedCategoryRef.current !== categoryName) return;
+    setSelectedCategory(categoryName);
     setItems(loadedItems);
     setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
     setCategoryMedia(loadedMedia);
@@ -1286,11 +1330,42 @@ export default function App({ initialWorkspace }: AppProps) {
     );
   };
 
+  const isGlobalSearch = searchScope === 'all' && searchQuery.trim().length > 0;
+
   const handleSelectItem = async (item: WorkspaceItem) => {
-    if (item.id === selectedItemId) return;
+    if (item.categoryName === selectedCategory) {
+      if (item.id === selectedItemId) return;
+      await flushPendingSave();
+      setSelectedItemId(item.id);
+      return;
+    }
+    if (!backend) return;
     await flushPendingSave();
-    setSelectedItemId(item.id);
+    selectedCategoryRef.current = item.categoryName;
+    const [loadedItems, loadedMedia] = await Promise.all([
+      backend.listItems(item.categoryName),
+      backend.listCategoryMedia(item.categoryName),
+    ]);
+    if (selectedCategoryRef.current !== item.categoryName) return;
+    setSelectedCategory(item.categoryName);
+    setItems(loadedItems);
+    setItemsByCategory((prev) => ({
+      ...prev,
+      [item.categoryName]: loadedItems,
+    }));
+    setCategoryMedia(loadedMedia);
+    if (!isGlobalSearch) {
+      setCheckedItemIds((prev) =>
+        prev.filter((id) => loadedItems.some((it) => it.id === id))
+      );
+    }
+    setSelectedItemId(
+      loadedItems.some((it) => it.id === item.id)
+        ? item.id
+        : loadedItems[0]?.id ?? null
+    );
   };
+  handleSelectItemRef.current = handleSelectItem;
 
   const handleUpdateDraft = useCallback(
     (patch: Partial<Pick<WorkspaceItem, 'title' | 'status' | 'body'>>) => {
@@ -1463,15 +1538,33 @@ export default function App({ initialWorkspace }: AppProps) {
       await backend.deleteItem(target.categoryName, target.fileName);
     }
 
-    const catName = targets[0].categoryName;
-    const deletedNames = new Set(targets.map((t) => t.fileName));
-    const key = getOrderKey(catName);
-    if (manualOrderMap[key]) {
-      updateCategoryManualOrder(
-        catName,
-        manualOrderMap[key].filter((fn) => !deletedNames.has(fn))
-      );
+    const affectedCategories = Array.from(
+      new Set(targets.map((t) => t.categoryName))
+    );
+    const deletedByCat = new Map<string, Set<string>>();
+    for (const target of targets) {
+      let set = deletedByCat.get(target.categoryName);
+      if (!set) {
+        set = new Set<string>();
+        deletedByCat.set(target.categoryName, set);
+      }
+      set.add(target.fileName);
     }
+    setManualOrderMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const catName of affectedCategories) {
+        const key = getOrderKey(catName);
+        const delSet = deletedByCat.get(catName);
+        if (next[key] && delSet) {
+          next[key] = next[key].filter((fn) => !delSet.has(fn));
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
 
     setItemMarksMap((prev) => {
       const next = { ...prev };
@@ -1504,11 +1597,215 @@ export default function App({ initialWorkspace }: AppProps) {
     });
 
     setCheckedItemIds((prev) => prev.filter((id) => !targetIds.has(id)));
-    await refreshWorkspace(backend, catName);
+    await refreshWorkspace(backend, selectedCategory ?? targets[0].categoryName);
     setPanelStatusMsg(
       targets.length === 1
         ? `DELETED: ${targets[0].fileName}`
         : `DELETED: ${targets.length} FILES`
+    );
+  };
+
+  const handleMoveItemsToCategory = async (
+    targets: WorkspaceItem[],
+    targetCategory: string
+  ) => {
+    if (!backend || targets.length === 0 || !targetCategory) return;
+    const candidates = targets.filter((t) => t.categoryName !== targetCategory);
+    if (candidates.length === 0) return;
+
+    await flushPendingSave();
+
+    const targetExisting = await backend.listItems(targetCategory);
+    const targetFileNames = new Set(targetExisting.map((it) => it.fileName));
+
+    const sourceCategories = Array.from(
+      new Set(candidates.map((t) => t.categoryName))
+    );
+    const sourceItemsMap = new Map<string, WorkspaceItem[]>();
+    for (const srcCat of sourceCategories) {
+      sourceItemsMap.set(srcCat, await backend.listItems(srcCat));
+    }
+
+    const movedRecords: Array<{
+      oldId: string;
+      sourceCategory: string;
+      oldFileName: string;
+      targetCategory: string;
+      newFileName: string;
+    }> = [];
+    const movedMediaBySource = new Map<string, Set<string>>();
+    const movedFilesBySource = new Map<string, Set<string>>();
+
+    for (const target of candidates) {
+      const srcCat = target.categoryName;
+      const freshList = sourceItemsMap.get(srcCat) ?? [];
+      const freshItem =
+        freshList.find(
+          (it) => it.id === target.id || it.fileName === target.fileName
+        ) ?? target;
+
+      let nextFileName = freshItem.fileName;
+      if (targetFileNames.has(nextFileName)) {
+        const dotIdx = nextFileName.lastIndexOf('.');
+        const base = dotIdx > 0 ? nextFileName.slice(0, dotIdx) : nextFileName;
+        const extPart = dotIdx > 0 ? nextFileName.slice(dotIdx) : '';
+        let suffix = 2;
+        while (targetFileNames.has(`${base}_${suffix}${extPart}`)) {
+          suffix += 1;
+        }
+        nextFileName = `${base}_${suffix}${extPart}`;
+      }
+      targetFileNames.add(nextFileName);
+
+      const mediaRefs = new Set(
+        extractMediaReferences(freshItem.body.replace(/\]\(\.\/assets\//g, '](assets/'))
+      );
+      for (const relPath of mediaRefs) {
+        try {
+          const url = await backend.resolveMediaUrl(srcCat, relPath);
+          if (url) {
+            const res = await fetch(url);
+            const blob = await res.blob();
+            await backend.importMediaAssetExact(
+              targetCategory,
+              relPath,
+              blob,
+              blob.type || undefined
+            );
+            let setForSrc = movedMediaBySource.get(srcCat);
+            if (!setForSrc) {
+              setForSrc = new Set<string>();
+              movedMediaBySource.set(srcCat, setForSrc);
+            }
+            setForSrc.add(relPath);
+          }
+        } catch {
+          // Continue moving the note even if an optional media asset cannot be copied
+        }
+      }
+
+      const rawContent =
+        freshItem.rawContent ||
+        serializeFileContent(
+          freshItem.extension,
+          freshItem.title,
+          freshItem.status,
+          freshItem.body,
+          freshItem.updatedAt
+        );
+
+      await backend.importItemRaw(
+        targetCategory,
+        nextFileName,
+        rawContent,
+        freshItem.updatedAt
+      );
+      await backend.deleteItem(srcCat, freshItem.fileName);
+
+      let movedSet = movedFilesBySource.get(srcCat);
+      if (!movedSet) {
+        movedSet = new Set<string>();
+        movedFilesBySource.set(srcCat, movedSet);
+      }
+      movedSet.add(freshItem.fileName);
+
+      movedRecords.push({
+        oldId: target.id,
+        sourceCategory: srcCat,
+        oldFileName: freshItem.fileName,
+        targetCategory,
+        newFileName: nextFileName,
+      });
+    }
+
+    for (const [srcCat, mediaSet] of movedMediaBySource.entries()) {
+      const movedFiles = movedFilesBySource.get(srcCat) ?? new Set<string>();
+      const remainingItems = (sourceItemsMap.get(srcCat) ?? []).filter(
+        (it) => !movedFiles.has(it.fileName)
+      );
+      const stillReferenced = new Set<string>();
+      for (const rem of remainingItems) {
+        for (const ref of extractMediaReferences(
+          rem.body.replace(/\]\(\.\/assets\//g, '](assets/')
+        )) {
+          stillReferenced.add(ref);
+        }
+      }
+      for (const relPath of mediaSet) {
+        if (!stillReferenced.has(relPath)) {
+          try {
+            await backend.deleteMediaAsset(srcCat, relPath);
+          } catch {
+            // Ignore cleanup failure for orphaned media
+          }
+        }
+      }
+    }
+
+    setManualOrderMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rec of movedRecords) {
+        const srcKey = getOrderKey(rec.sourceCategory);
+        if (next[srcKey]) {
+          next[srcKey] = next[srcKey].filter((fn) => fn !== rec.oldFileName);
+          changed = true;
+        }
+        const dstKey = getOrderKey(rec.targetCategory);
+        if (next[dstKey]) {
+          if (!next[dstKey].includes(rec.newFileName)) {
+            next[dstKey] = [...next[dstKey], rec.newFileName];
+          }
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setItemMarksMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rec of movedRecords) {
+        const oldKey = getItemMarkKey(rec.sourceCategory, rec.oldFileName);
+        if (next[oldKey]) {
+          const newKey = getItemMarkKey(rec.targetCategory, rec.newFileName);
+          next[newKey] = next[oldKey];
+          delete next[oldKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setVisualMarksMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rec of movedRecords) {
+        const oldKey = getItemMarkKey(rec.sourceCategory, rec.oldFileName);
+        if (next[oldKey]) {
+          const newKey = getItemMarkKey(rec.targetCategory, rec.newFileName);
+          next[newKey] = next[oldKey];
+          delete next[oldKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    const movedOldIds = new Set(movedRecords.map((r) => r.oldId));
+    setCheckedItemIds((prev) => prev.filter((id) => !movedOldIds.has(id)));
+
+    await refreshWorkspace(backend, selectedCategory);
+    setPanelStatusMsg(
+      movedRecords.length === 1
+        ? `MOVED: ${movedRecords[0].newFileName} -> ${targetCategory}`
+        : `MOVED ${movedRecords.length} ITEMS -> ${targetCategory}`
     );
   };
 
@@ -2138,23 +2435,182 @@ export default function App({ initialWorkspace }: AppProps) {
     },
     [getItemMark, getOrderKey, manualOrderMap]
   );
+  sortItemsListRef.current = sortItemsList;
+
+  const matchCountByCategory = useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q) return undefined;
+    const counts: Record<string, number> = {};
+    for (const cat of orderedCategories) {
+      const catItems =
+        cat.name === selectedCategory ? items : itemsByCategory[cat.name] ?? [];
+      let hitCount = 0;
+      for (const it of catItems) {
+        if (statusFilter !== 'すべて' && it.status !== statusFilter) continue;
+        if (itemMatchesSearch(it, q)) hitCount += 1;
+      }
+      counts[cat.name] = hitCount;
+    }
+    return counts;
+  }, [
+    orderedCategories,
+    selectedCategory,
+    items,
+    itemsByCategory,
+    searchQuery,
+    statusFilter,
+  ]);
 
   const filteredAndSortedItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
+    if (isGlobalSearch) {
+      const seenIds = new Set<string>();
+      if (sortOption === 'manual') {
+        const result: WorkspaceItem[] = [];
+        for (const cat of orderedCategories) {
+          const catItems =
+            cat.name === selectedCategory
+              ? items
+              : itemsByCategory[cat.name] ?? [];
+          const catMatches = catItems.filter((item) => {
+            if (seenIds.has(item.id)) return false;
+            if (statusFilter !== 'すべて' && item.status !== statusFilter) {
+              return false;
+            }
+            if (itemMatchesSearch(item, q)) {
+              seenIds.add(item.id);
+              return true;
+            }
+            return false;
+          });
+          result.push(...sortItemsList(catMatches, 'manual', cat.name));
+        }
+        return result;
+      }
+
+      const allMatches: WorkspaceItem[] = [];
+      for (const cat of orderedCategories) {
+        const catItems =
+          cat.name === selectedCategory
+            ? items
+            : itemsByCategory[cat.name] ?? [];
+        for (const item of catItems) {
+          if (seenIds.has(item.id)) continue;
+          if (statusFilter !== 'すべて' && item.status !== statusFilter) {
+            continue;
+          }
+          if (itemMatchesSearch(item, q)) {
+            seenIds.add(item.id);
+            allMatches.push(item);
+          }
+        }
+      }
+      return sortItemsList(allMatches, sortOption, null);
+    }
+
     const filtered = items.filter((item) => {
       if (statusFilter !== 'すべて' && item.status !== statusFilter) {
         return false;
       }
       if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.fileName.toLowerCase().includes(q) ||
-        item.body.toLowerCase().includes(q)
-      );
+      return itemMatchesSearch(item, q);
     });
 
     return sortItemsList(filtered, sortOption, selectedCategory);
-  }, [items, searchQuery, statusFilter, sortOption, selectedCategory, sortItemsList]);
+  }, [
+    isGlobalSearch,
+    orderedCategories,
+    items,
+    itemsByCategory,
+    searchQuery,
+    statusFilter,
+    sortOption,
+    selectedCategory,
+    sortItemsList,
+  ]);
+
+  const prevSearchFilterRef = useRef<{
+    q: string;
+    scope: 'all' | 'category';
+    status: ItemStatus | 'すべて';
+  }>({
+    q: searchQuery.trim(),
+    scope: searchScope,
+    status: statusFilter,
+  });
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    const prev = prevSearchFilterRef.current;
+    if (
+      prev.q === q &&
+      prev.scope === searchScope &&
+      prev.status === statusFilter
+    ) {
+      return;
+    }
+    prevSearchFilterRef.current = {
+      q,
+      scope: searchScope,
+      status: statusFilter,
+    };
+
+    if (q.length > 0 || statusFilter !== 'すべて') {
+      const currentCatMatches = sortItemsList(
+        items.filter((it) => {
+          if (statusFilter !== 'すべて' && it.status !== statusFilter) {
+            return false;
+          }
+          if (!q) return true;
+          return itemMatchesSearch(it, q);
+        }),
+        sortOption,
+        selectedCategory
+      );
+
+      if (
+        selectedItemId &&
+        currentCatMatches.some((it) => it.id === selectedItemId)
+      ) {
+        return;
+      }
+
+      if (searchScope === 'category') {
+        setSelectedItemId(currentCatMatches[0]?.id ?? null);
+        return;
+      }
+
+      if (currentCatMatches.length > 0) {
+        setSelectedItemId(currentCatMatches[0].id);
+        return;
+      }
+
+      if (filteredAndSortedItems.length > 0) {
+        void handleSelectItemRef.current(filteredAndSortedItems[0]);
+      } else {
+        setSelectedItemId(null);
+      }
+      return;
+    }
+
+    if (
+      (!selectedItemId ||
+        !filteredAndSortedItems.some((it) => it.id === selectedItemId)) &&
+      filteredAndSortedItems.length > 0
+    ) {
+      setSelectedItemId(filteredAndSortedItems[0].id);
+    }
+  }, [
+    searchQuery,
+    searchScope,
+    statusFilter,
+    items,
+    selectedCategory,
+    selectedItemId,
+    sortOption,
+    sortItemsList,
+    filteredAndSortedItems,
+  ]);
 
   const handleToggleCheckItem = useCallback(
     (itemId: string, shiftKey: boolean) => {
@@ -2360,26 +2816,56 @@ export default function App({ initialWorkspace }: AppProps) {
             </span>
           </div>
 
-        {/* Zone 2: Search Bar (shifted toward right away from subtitle) */}
-        <div className="relative ml-auto w-full min-w-[150px] max-w-[260px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={dict.searchPlaceholder}
-            className="h-7 w-full border border-[var(--border-main)] bg-[var(--bg-input)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-          />
-          {searchQuery && (
+        {/* Zone 2: Search Bar + Scope Toggle (shifted toward right away from subtitle) */}
+        <div className="ml-auto flex w-full min-w-[230px] max-w-[400px] items-center gap-1.5">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={dict.searchPlaceholder}
+              className="h-7 w-full border border-[var(--border-main)] bg-[var(--bg-input)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label={dict.clearSearch}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex h-7 shrink-0 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label={dict.clearSearch}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              onClick={() => setSearchScope('all')}
+              title={dict.searchScopeAllTitle}
+              aria-pressed={searchScope === 'all'}
+              className={`flex h-full items-center px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                searchScope === 'all'
+                  ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              <X className="h-3.5 w-3.5" />
+              {dict.searchScopeAll}
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setSearchScope('category')}
+              title={dict.searchScopeCategoryTitle}
+              aria-pressed={searchScope === 'category'}
+              className={`flex h-full items-center border-l border-[var(--border-main)] px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                searchScope === 'category'
+                  ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {dict.searchScopeCategory}
+            </button>
+          </div>
         </div>
 
         {/* Zone 3: SIZE + FONT + Whiteboard + Theme + Compact Actions + Open in New Tab + Fullscreen */}
@@ -2681,6 +3167,9 @@ export default function App({ initialWorkspace }: AppProps) {
           settings={settings}
           getItemMark={getItemMark}
           onSelectItemFromTree={handleSelectItemFromTree}
+          searchQuery={searchQuery}
+          searchScope={searchScope}
+          matchCountByCategory={matchCountByCategory}
           disabled={!backend}
         />
 
@@ -2696,17 +3185,20 @@ export default function App({ initialWorkspace }: AppProps) {
           width={paneWidths.center}
           dict={dict}
           categoryName={selectedCategory}
+          categories={orderedCategories}
           items={filteredAndSortedItems}
           selectedItemId={selectedItemId}
           checkedItemIds={checkedItemIds}
           statusFilter={statusFilter}
           sortOption={sortOption}
           searchQuery={searchQuery}
+          isGlobalSearch={isGlobalSearch}
           onSelectItem={handleSelectItem}
           onToggleCheckItem={handleToggleCheckItem}
           onToggleCheckAll={handleToggleCheckAll}
           onClearCheckedItems={() => setCheckedItemIds([])}
           onMoveItems={handleMoveItems}
+          onMoveItemsToCategory={handleMoveItemsToCategory}
           onDeleteItems={handleDeleteItems}
           onRenameItemTitle={handleRenameItemTitle}
           onChangeStatusFilter={setStatusFilter}
@@ -2734,6 +3226,7 @@ export default function App({ initialWorkspace }: AppProps) {
           categoryMedia={categoryMedia}
           viewMode={viewMode}
           settings={settings}
+          searchQuery={searchQuery}
           ttsVoices={ttsVoices}
           onCheckLocalEdge={handleCheckLocalEdge}
           activeItemMark={selectedItem ? getItemMark(selectedItem) : null}

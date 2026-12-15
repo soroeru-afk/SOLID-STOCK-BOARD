@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -8,12 +8,15 @@ import {
   ChevronsDown,
   ChevronsUp,
   FileText,
+  Folder,
+  FolderInput,
   Pencil,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  CategoryEntry,
   EditorSettings,
   ItemStatus,
   MarkId,
@@ -28,22 +31,32 @@ import {
   MarkIcon,
   resolveMarkStyle,
 } from '../lib/marks';
+import {
+  buildSearchSnippet,
+  renderHighlightedText,
+} from '../lib/searchHighlight';
 
 interface ItemListPaneProps {
   width: number;
   dict: UiDictionary;
   categoryName: string | null;
+  categories: CategoryEntry[];
   items: WorkspaceItem[];
   selectedItemId: string | null;
   checkedItemIds: string[];
   statusFilter: ItemStatus | 'すべて';
   sortOption: SortOption;
   searchQuery: string;
+  isGlobalSearch?: boolean;
   onSelectItem: (item: WorkspaceItem) => void;
   onToggleCheckItem: (itemId: string, shiftKey: boolean) => void;
   onToggleCheckAll: () => void;
   onClearCheckedItems: () => void;
   onMoveItems: (direction: MoveDirection) => void;
+  onMoveItemsToCategory: (
+    items: WorkspaceItem[],
+    targetCategory: string
+  ) => Promise<void>;
   onDeleteItems: (items: WorkspaceItem[]) => Promise<void>;
   onRenameItemTitle: (item: WorkspaceItem, newTitle: string) => Promise<void>;
   onChangeStatusFilter: (status: ItemStatus | 'すべて') => void;
@@ -101,17 +114,20 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   width,
   dict,
   categoryName,
+  categories,
   items,
   selectedItemId,
   checkedItemIds,
   statusFilter,
   sortOption,
   searchQuery,
+  isGlobalSearch = false,
   onSelectItem,
   onToggleCheckItem,
   onToggleCheckAll,
   onClearCheckedItems,
   onMoveItems,
+  onMoveItemsToCategory,
   onDeleteItems,
   onRenameItemTitle,
   onChangeStatusFilter,
@@ -131,10 +147,72 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   const [editingTitle, setEditingTitle] = useState('');
   const [markMenuItemId, setMarkMenuItemId] = useState<string | null>(null);
   const [batchMarkMenuOpen, setBatchMarkMenuOpen] = useState(false);
+  const [moveMenuOpen, setMoveMenuOpen] = useState(false);
+  const [bottomMoveMenuOpen, setBottomMoveMenuOpen] = useState(false);
+  const [moveMenuItemId, setMoveMenuItemId] = useState<string | null>(null);
+  const [movingToCategory, setMovingToCategory] = useState(false);
   const dragCounterRef = useRef(0);
   const markPopoverRef = useRef<HTMLDivElement | null>(null);
   const batchMarkPopoverRef = useRef<HTMLDivElement | null>(null);
+  const movePopoverRef = useRef<HTMLDivElement | null>(null);
+  const bottomMovePopoverRef = useRef<HTMLDivElement | null>(null);
+  const cardMovePopoverRef = useRef<HTMLDivElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollPosRef = useRef<{ contextKey: string; top: number }>({
+    contextKey: '',
+    top: 0,
+  });
+  const prevCategoryRef = useRef<string | null>(categoryName);
   const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
+  const trimmedSearchQuery = searchQuery.trim();
+  const searchContextKey = `${isGlobalSearch ? 'global' : `cat:${categoryName ?? 'none'}`}::${trimmedSearchQuery}::${statusFilter}`;
+  const listRenderKey = `${searchContextKey}::${categoryName ?? 'none'}::${selectedItemId ?? 'none'}::${items.length}`;
+
+  useLayoutEffect(() => {
+    const el = listScrollRef.current;
+    if (!el) return;
+
+    const sameContext = scrollPosRef.current.contextKey === searchContextKey;
+    let nextTop = sameContext ? scrollPosRef.current.top : 0;
+
+    if (
+      sameContext &&
+      isGlobalSearch &&
+      categoryName &&
+      prevCategoryRef.current !== categoryName
+    ) {
+      const matches = Array.from(
+        el.querySelectorAll<HTMLElement>('[data-cat-group-match="true"]')
+      );
+      if (matches.length > 0) {
+        const viewTop = nextTop;
+        const viewBottom = nextTop + el.clientHeight;
+        const anyVisible = matches.some((m) => {
+          const top = m.offsetTop;
+          const bottom = top + m.offsetHeight;
+          return bottom > viewTop + 8 && top < viewBottom - 8;
+        });
+        if (!anyVisible) {
+          nextTop = Math.max(0, matches[0].offsetTop - 6);
+        }
+      }
+    }
+
+    el.scrollTop = nextTop;
+    scrollPosRef.current = { contextKey: searchContextKey, top: el.scrollTop };
+    prevCategoryRef.current = categoryName;
+  }, [listRenderKey, searchContextKey, isGlobalSearch, categoryName]);
+
+  useEffect(() => {
+    setConfirmDeleteId(null);
+    setConfirmBatchDelete(false);
+    setEditingItemId(null);
+    setMarkMenuItemId(null);
+    setBatchMarkMenuOpen(false);
+    setMoveMenuOpen(false);
+    setBottomMoveMenuOpen(false);
+    setMoveMenuItemId(null);
+  }, [categoryName, isGlobalSearch]);
 
   useEffect(() => {
     if (!markMenuItemId) return;
@@ -164,6 +242,48 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
     return () => window.removeEventListener('mousedown', handleOutside);
   }, [batchMarkMenuOpen]);
 
+  useEffect(() => {
+    if (!moveMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        movePopoverRef.current &&
+        !movePopoverRef.current.contains(e.target as Node)
+      ) {
+        setMoveMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [moveMenuOpen]);
+
+  useEffect(() => {
+    if (!bottomMoveMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        bottomMovePopoverRef.current &&
+        !bottomMovePopoverRef.current.contains(e.target as Node)
+      ) {
+        setBottomMoveMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [bottomMoveMenuOpen]);
+
+  useEffect(() => {
+    if (!moveMenuItemId) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        cardMovePopoverRef.current &&
+        !cardMovePopoverRef.current.contains(e.target as Node)
+      ) {
+        setMoveMenuItemId(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [moveMenuItemId]);
+
   const checkedSet = new Set(checkedItemIds);
   const checkedVisibleItems = items.filter((it) => checkedSet.has(it.id));
   const allVisibleChecked =
@@ -183,6 +303,14 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
     : activeItem
     ? [activeItem]
     : [];
+  const batchSourceCategories = new Set(
+    batchMarkTargets.map((it) => it.categoryName)
+  );
+  const batchMoveCategories =
+    batchSourceCategories.size === 1
+      ? categories.filter((c) => !batchSourceCategories.has(c.name))
+      : categories;
+  const canReorder = hasMovableTarget && !isGlobalSearch;
   const commonBatchMark: MarkId | null = (() => {
     if (batchMarkTargets.length === 0) return null;
     const first = getItemMark(batchMarkTargets[0]);
@@ -198,12 +326,31 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
     (it) => getItemMark(it) !== null
   );
 
+  const executeMoveToCategory = async (
+    targets: WorkspaceItem[],
+    targetCategory: string
+  ) => {
+    if (movingToCategory || targets.length === 0) return;
+    setMovingToCategory(true);
+    try {
+      await onMoveItemsToCategory(targets, targetCategory);
+      setMoveMenuOpen(false);
+      setBottomMoveMenuOpen(false);
+      setMoveMenuItemId(null);
+    } finally {
+      setMovingToCategory(false);
+    }
+  };
+
   const toggleSelectMode = () => {
     setConfirmBatchDelete(false);
     setConfirmDeleteId(null);
     setEditingItemId(null);
     setMarkMenuItemId(null);
     setBatchMarkMenuOpen(false);
+    setMoveMenuOpen(false);
+    setBottomMoveMenuOpen(false);
+    setMoveMenuItemId(null);
     if (selectMode) {
       setSelectMode(false);
       onClearCheckedItems();
@@ -279,7 +426,9 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-strong)] px-3.5">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            {categoryName || dict.unselected}
+            {isGlobalSearch
+              ? dict.globalSearchTitle
+              : categoryName || dict.unselected}
           </h2>
           <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
             ({items.length})
@@ -422,7 +571,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              disabled={!hasMovableTarget}
+              disabled={!canReorder}
               onClick={() => onMoveItems('top')}
               title={dict.moveTopTitle}
               aria-label={dict.moveTopTitle}
@@ -432,7 +581,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
             </button>
             <button
               type="button"
-              disabled={!hasMovableTarget}
+              disabled={!canReorder}
               onClick={() => onMoveItems('up')}
               title={dict.moveUpTitle}
               aria-label={dict.moveUpTitle}
@@ -442,7 +591,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
             </button>
             <button
               type="button"
-              disabled={!hasMovableTarget}
+              disabled={!canReorder}
               onClick={() => onMoveItems('down')}
               title={dict.moveDownTitle}
               aria-label={dict.moveDownTitle}
@@ -452,7 +601,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
             </button>
             <button
               type="button"
-              disabled={!hasMovableTarget}
+              disabled={!canReorder}
               onClick={() => onMoveItems('bottom')}
               title={dict.moveBottomTitle}
               aria-label={dict.moveBottomTitle}
@@ -555,11 +704,79 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               )}
             </div>
 
+            <div ref={movePopoverRef} className="relative">
+              <button
+                type="button"
+                disabled={
+                  batchMarkTargets.length === 0 ||
+                  batchMoveCategories.length === 0 ||
+                  movingToCategory
+                }
+                onClick={() => {
+                  setConfirmBatchDelete(false);
+                  setBatchMarkMenuOpen(false);
+                  setMarkMenuItemId(null);
+                  setMoveMenuItemId(null);
+                  setBottomMoveMenuOpen(false);
+                  setMoveMenuOpen((v) => !v);
+                }}
+                title={
+                  batchMoveCategories.length === 0
+                    ? dict.noOtherCategories
+                    : dict.moveToCategoryTitle
+                }
+                aria-label={dict.moveToCategoryTitle}
+                aria-expanded={moveMenuOpen}
+                className={`flex h-6 w-6 items-center justify-center border transition-colors disabled:opacity-35 ${
+                  moveMenuOpen
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <FolderInput className="h-3.5 w-3.5" />
+              </button>
+
+              {moveMenuOpen && batchMarkTargets.length > 0 && (
+                <div className="absolute right-0 top-full z-50 mt-1 w-56 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <span className="truncate">{dict.moveTargetCategoryLabel}</span>
+                    <span className="shrink-0 font-mono-tabular text-[var(--text-muted)]">
+                      {batchMarkTargets.length}
+                      {dict.batchMarkCountSuffix}
+                    </span>
+                  </div>
+                  <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                    {batchMoveCategories.map((cat) => (
+                      <button
+                        key={cat.name}
+                        type="button"
+                        disabled={movingToCategory}
+                        onClick={() =>
+                          void executeMoveToCategory(batchMarkTargets, cat.name)
+                        }
+                        className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                          <span className="truncate">{cat.name}</span>
+                        </span>
+                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                          {cat.itemCount}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               disabled={!someVisibleChecked}
               onClick={() => {
                 setBatchMarkMenuOpen(false);
+                setMoveMenuOpen(false);
+                setBottomMoveMenuOpen(false);
                 setConfirmBatchDelete(true);
               }}
               title={dict.deleteSelectedTitle}
@@ -573,8 +790,18 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
       </div>
 
       {/* Item List */}
-      <div className="flex-1 overflow-y-auto p-1.5">
-        {!categoryName ? (
+      <div
+        key={listRenderKey}
+        ref={listScrollRef}
+        onScroll={(e) => {
+          scrollPosRef.current = {
+            contextKey: searchContextKey,
+            top: e.currentTarget.scrollTop,
+          };
+        }}
+        className="flex-1 min-h-0 overflow-y-scroll bg-[var(--bg-panel)] p-1.5 [scrollbar-gutter:stable] [overflow-anchor:none]"
+      >
+        {!categoryName && !isGlobalSearch ? (
           <div className="px-4 py-12 text-center">
             <p className="text-xs text-[var(--text-muted)]">
               {dict.selectCategoryPrompt}
@@ -583,11 +810,11 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
         ) : items.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
             <p className="mb-3 text-xs leading-relaxed text-[var(--text-muted)]">
-              {searchQuery || statusFilter !== 'すべて'
+              {trimmedSearchQuery || statusFilter !== 'すべて'
                 ? dict.noMatchingFiles
                 : dict.noFilesInFolder}
             </p>
-            {!searchQuery && statusFilter === 'すべて' && (
+            {!trimmedSearchQuery && statusFilter === 'すべて' && !isGlobalSearch && (
               <button
                 type="button"
                 onClick={onCreateNewItem}
@@ -611,12 +838,21 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                 : null;
               const isMarkMenuOpen = markMenuItemId === item.id;
               const openUpward = items.length > 3 && idx >= items.length - 2;
+              const cardOtherCategories = categories.filter(
+                (c) => c.name !== item.categoryName
+              );
+
+              const isCategoryGroupMatch =
+                isGlobalSearch &&
+                Boolean(categoryName) &&
+                item.categoryName === categoryName;
 
               return (
                 <div
                   key={item.id}
                   role="button"
                   tabIndex={0}
+                  data-cat-group-match={isCategoryGroupMatch ? 'true' : undefined}
                   onClick={(e) => {
                     if (selectMode) {
                       setConfirmBatchDelete(false);
@@ -637,14 +873,53 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                       }
                     }
                   }}
-                  className={`group relative block w-full cursor-pointer border px-3 py-2.5 text-left transition-colors ${
+                  className={`group relative block w-full cursor-pointer border px-3 py-2.5 text-left ${
                     selectMode && isChecked
                       ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                      : isGlobalSearch
+                      ? isCategoryGroupMatch
+                        ? `border-[var(--search-cat-border)] border-l-[3px] border-l-[var(--accent)] bg-[var(--search-cat-bg)] ${
+                            isSelected
+                              ? 'ring-1 ring-inset ring-[var(--border-strong)]'
+                              : ''
+                          }`
+                        : isSelected
+                        ? 'border-[var(--border-strong)] border-l-[3px] border-l-[var(--text-primary)] bg-[var(--bg-surface)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)]'
                       : isSelected
                       ? 'border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-elevated)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
+                  {/* Global Search Category Label (highlights all hits in selected category, distinct from active-open badge) */}
+                  {isGlobalSearch && (
+                    <div
+                      className={`mb-1 flex items-center justify-between gap-2 pl-5.5 text-[11px] ${
+                        isCategoryGroupMatch
+                          ? 'font-semibold text-[var(--accent)]'
+                          : 'font-medium text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Folder
+                          className={`h-3 w-3 shrink-0 ${
+                            isCategoryGroupMatch
+                              ? 'text-[var(--accent)]'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        />
+                        <span className="truncate" title={item.categoryName}>
+                          {item.categoryName}
+                        </span>
+                      </span>
+                      {isSelected && (
+                        <span className="shrink-0 font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-primary)]">
+                          {dict.activeOpenLabel}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {/* Card Top Row: File Icon (or Checkbox in Select Mode) + Title + Actions */}
                   <div className="mb-1 flex items-center gap-2">
                     {selectMode ? (
@@ -731,7 +1006,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                           style={{ fontSize: `${itemTitleFontSize}px` }}
                           className="min-w-0 flex-1 truncate font-semibold text-[var(--text-primary)]"
                         >
-                          {item.title}
+                          {renderHighlightedText(item.title, searchQuery, false)}
                         </h3>
 
                         {!selectMode &&
@@ -769,11 +1044,12 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                             >
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  setMoveMenuItemId(null);
                                   setMarkMenuItemId((prev) =>
                                     prev === item.id ? null : item.id
-                                  )
-                                }
+                                  );
+                                }}
                                 title={dict.markSetTitle}
                                 aria-label={dict.markSetTitle}
                                 className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -790,6 +1066,28 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               </button>
                               <button
                                 type="button"
+                                disabled={
+                                  cardOtherCategories.length === 0 ||
+                                  movingToCategory
+                                }
+                                onClick={() => {
+                                  setMarkMenuItemId(null);
+                                  setMoveMenuItemId((prev) =>
+                                    prev === item.id ? null : item.id
+                                  );
+                                }}
+                                title={
+                                  cardOtherCategories.length === 0
+                                    ? dict.noOtherCategories
+                                    : dict.moveToCategoryTitle
+                                }
+                                aria-label={dict.moveToCategoryTitle}
+                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                              >
+                                <FolderInput className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => startEditingTitle(item)}
                                 title={dict.editTitleTitle}
                                 aria-label={dict.editTitleTitle}
@@ -802,6 +1100,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                                 onClick={() => {
                                   setEditingItemId(null);
                                   setMarkMenuItemId(null);
+                                  setMoveMenuItemId(null);
                                   setConfirmDeleteId(item.id);
                                 }}
                                 title={dict.deleteFileTitle}
@@ -810,6 +1109,40 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
+
+                            {moveMenuItemId === item.id && (
+                              <div
+                                ref={cardMovePopoverRef}
+                                className={`absolute right-0 z-50 w-52 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg ${
+                                  openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
+                                }`}
+                              >
+                                <div className="mb-1.5 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                                  {dict.moveTargetCategoryLabel}
+                                </div>
+                                <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                                  {cardOtherCategories.map((cat) => (
+                                    <button
+                                      key={cat.name}
+                                      type="button"
+                                      disabled={movingToCategory}
+                                      onClick={() =>
+                                        void executeMoveToCategory([item], cat.name)
+                                      }
+                                      className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                                    >
+                                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                        <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                        <span className="truncate">{cat.name}</span>
+                                      </span>
+                                      <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                                        {cat.itemCount}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
 
                             {isMarkMenuOpen && (
                               <div
@@ -878,7 +1211,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                   </div>
 
                   {/* Metadata Row: Status + Preserved Timestamp + Extension */}
-                  <div className="mb-1.5 flex items-center gap-2 pl-5.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
                     <span className={`font-semibold ${getStatusTextClass(item.status)}`}>
                       {dict.statusMap[item.status]}
                     </span>
@@ -890,7 +1223,11 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
 
                   {/* Preview Row */}
                   <p className="line-clamp-2 pl-5.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                    {item.previewText}
+                    {renderHighlightedText(
+                      buildSearchSnippet(item, searchQuery),
+                      searchQuery,
+                      false
+                    )}
                   </p>
                 </div>
               );
@@ -898,6 +1235,74 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
           </div>
         )}
       </div>
+
+      {/* Contextual Multi-Select Action Footer */}
+      {selectMode && items.length > 0 && (
+        <div className="relative flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2">
+          <span className="font-mono-tabular text-[11px] font-semibold text-[var(--text-secondary)]">
+            {checkedVisibleItems.length}
+            {dict.selectedCountSuffix}
+          </span>
+
+          <div ref={bottomMovePopoverRef} className="relative flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={
+                !someVisibleChecked ||
+                batchMoveCategories.length === 0 ||
+                movingToCategory
+              }
+              onClick={() => {
+                setMoveMenuOpen(false);
+                setBatchMarkMenuOpen(false);
+                setBottomMoveMenuOpen((v) => !v);
+              }}
+              title={
+                batchMoveCategories.length === 0
+                  ? dict.noOtherCategories
+                  : dict.moveToCategoryTitle
+              }
+              className="flex h-7 items-center gap-1.5 border border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] px-2.5 font-mono-tabular text-[11px] font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-35 whitespace-nowrap"
+            >
+              <FolderInput className="h-3.5 w-3.5 shrink-0" />
+              <span>{dict.moveToCategoryBtn}</span>
+            </button>
+
+            {bottomMoveMenuOpen && someVisibleChecked && (
+              <div className="absolute bottom-full right-0 z-50 mb-1.5 w-56 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg">
+                <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                  <span className="truncate">{dict.moveTargetCategoryLabel}</span>
+                  <span className="shrink-0 font-mono-tabular text-[var(--text-muted)]">
+                    {checkedVisibleItems.length}
+                    {dict.batchMarkCountSuffix}
+                  </span>
+                </div>
+                <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                  {batchMoveCategories.map((cat) => (
+                    <button
+                      key={cat.name}
+                      type="button"
+                      disabled={movingToCategory}
+                      onClick={() =>
+                        void executeMoveToCategory(checkedVisibleItems, cat.name)
+                      }
+                      className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                        <span className="truncate">{cat.name}</span>
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                        {cat.itemCount}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 };

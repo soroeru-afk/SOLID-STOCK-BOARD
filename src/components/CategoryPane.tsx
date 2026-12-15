@@ -29,6 +29,7 @@ import {
 import { UiDictionary } from '../lib/i18n';
 import { kvGet, kvSet, STORAGE_KEYS } from '../lib/kvStore';
 import { getMarkLabel, MarkIcon, resolveMarkStyle } from '../lib/marks';
+import { itemMatchesSearch, renderHighlightedText } from '../lib/searchHighlight';
 
 const CATEGORY_DRAG_MIME = 'application/x-solid-category';
 const CATEGORY_VIEW_STORAGE_KEY = STORAGE_KEYS.CATEGORY_VIEW;
@@ -81,6 +82,9 @@ interface CategoryPaneProps {
     categoryName: string,
     item: WorkspaceItem
   ) => Promise<void>;
+  searchQuery?: string;
+  searchScope?: 'all' | 'category';
+  matchCountByCategory?: Record<string, number>;
   disabled?: boolean;
 }
 
@@ -114,6 +118,9 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   settings,
   getItemMark,
   onSelectItemFromTree,
+  searchQuery = '',
+  searchScope = 'all',
+  matchCountByCategory,
   disabled = false,
 }) => {
   const [selectMode, setSelectMode] = useState(false);
@@ -148,6 +155,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   const draggingCategoryRef = useRef<string | null>(null);
   const categoryFontSize = settings.categoryFontSize ?? 13;
   const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
+  const hasSearchQuery = searchQuery.trim().length > 0;
 
   const checkedSet = new Set(checkedCategories);
   const checkedVisibleCategories = categories
@@ -564,7 +572,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-2.5 py-2">
+      <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-panel)] px-2.5 py-2">
         {categories.length === 0 ? (
           <div className="px-3 py-8 text-center">
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
@@ -594,15 +602,23 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                     style={{ fontSize: `${categoryFontSize}px` }}
                     className="w-full cursor-pointer appearance-none border border-[var(--border-strong)] bg-[var(--bg-input)] py-2 pl-2.5 pr-7 font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-40"
                   >
-                    {categories.map((cat) => (
-                      <option
-                        key={cat.name}
-                        value={cat.name}
-                        className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
-                      >
-                        {cat.name} ({cat.itemCount})
-                      </option>
-                    ))}
+                    {categories.map((cat) => {
+                      const matchCount =
+                        hasSearchQuery && matchCountByCategory
+                          ? matchCountByCategory[cat.name] ?? 0
+                          : null;
+                      return (
+                        <option
+                          key={cat.name}
+                          value={cat.name}
+                          className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                        >
+                          {matchCount !== null
+                            ? `${cat.name} (${matchCount}/${cat.itemCount})`
+                            : `${cat.name} (${cat.itemCount})`}
+                        </option>
+                      );
+                    })}
                   </select>
                   <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 </div>
@@ -692,8 +708,20 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           >
                             {activeCat.name}
                           </span>
-                          <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                            ({activeCat.itemCount})
+                          <span
+                            className={`shrink-0 font-mono-tabular text-[11px] ${
+                              hasSearchQuery &&
+                              matchCountByCategory &&
+                              (matchCountByCategory[activeCat.name] ?? 0) > 0
+                                ? 'font-semibold text-[var(--accent)]'
+                                : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            (
+                            {hasSearchQuery && matchCountByCategory
+                              ? `${matchCountByCategory[activeCat.name] ?? 0}/${activeCat.itemCount}`
+                              : activeCat.itemCount}
+                            )
                           </span>
                         </div>
                         {isConfirmingActive ? (
@@ -873,7 +901,52 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                   )}
 
                   <div
+                    role={!isEditing && !isConfirming ? 'button' : undefined}
+                    tabIndex={!disabled && !isEditing && !isConfirming ? 0 : undefined}
+                    onClick={(e) => {
+                      if (disabled || isEditing || isConfirming) return;
+                      if (selectMode) {
+                        setConfirmBatchDelete(false);
+                        onToggleCheckCategory(cat.name, e.shiftKey);
+                      } else {
+                        onSelectCategory(cat.name);
+                        if (catViewMode === 'tree') {
+                          setExpandedCategories((prev) =>
+                            prev[cat.name]
+                              ? prev
+                              : { ...prev, [cat.name]: true }
+                          );
+                        }
+                      }
+                    }}
+                    onDoubleClick={(e) => {
+                      if (disabled || selectMode || isEditing || isConfirming) return;
+                      e.stopPropagation();
+                      startEditingCategory(cat.name);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (disabled || isEditing || isConfirming) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (selectMode) {
+                          setConfirmBatchDelete(false);
+                          onToggleCheckCategory(cat.name, e.shiftKey);
+                        } else {
+                          onSelectCategory(cat.name);
+                          if (catViewMode === 'tree') {
+                            setExpandedCategories((prev) =>
+                              prev[cat.name]
+                                ? prev
+                                : { ...prev, [cat.name]: true }
+                            );
+                          }
+                        }
+                      }
+                    }}
                     className={`flex items-center justify-between border px-1.5 py-2 transition-colors ${
+                      disabled ? 'cursor-default opacity-60' : 'cursor-pointer'
+                    } ${
                       isDropTarget
                         ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                         : selectMode && isChecked
@@ -898,6 +971,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                             e.stopPropagation();
                             toggleExpandCategory(cat.name);
                           }}
+                          onDoubleClick={(e) => e.stopPropagation()}
                           aria-expanded={Boolean(expandedCategories[cat.name])}
                           className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
@@ -913,6 +987,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                         <div
                           className="flex min-w-0 flex-1 items-center gap-1"
                           onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
                         >
                           <input
                             type="text"
@@ -949,30 +1024,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            if (selectMode) {
-                              setConfirmBatchDelete(false);
-                              onToggleCheckCategory(cat.name, e.shiftKey);
-                            } else {
-                              onSelectCategory(cat.name);
-                              if (catViewMode === 'tree') {
-                                setExpandedCategories((prev) =>
-                                  prev[cat.name]
-                                    ? prev
-                                    : { ...prev, [cat.name]: true }
-                                );
-                              }
-                            }
-                          }}
-                          onDoubleClick={(e) => {
-                            if (selectMode) return;
-                            e.stopPropagation();
-                            startEditingCategory(cat.name);
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        >
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
                           {selectMode ? (
                             <span
                               className={`flex h-4 w-4 shrink-0 items-center justify-center border transition-colors ${
@@ -994,23 +1046,38 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           >
                             {cat.name}
                           </span>
-                        </button>
+                        </div>
                       )}
                     </div>
 
                     {!isEditing && (
                       <div className="ml-1.5 flex shrink-0 items-center gap-1">
-                        {!isConfirming && (
-                          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                            {cat.itemCount}
-                          </span>
-                        )}
+                        {!isConfirming && (() => {
+                          const matchCount =
+                            hasSearchQuery && matchCountByCategory
+                              ? matchCountByCategory[cat.name] ?? 0
+                              : null;
+                          return (
+                            <span
+                              className={`font-mono-tabular text-[11px] ${
+                                matchCount !== null && matchCount > 0
+                                  ? 'font-semibold text-[var(--accent)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {matchCount !== null
+                                ? `${matchCount}/${cat.itemCount}`
+                                : cat.itemCount}
+                            </span>
+                          );
+                        })()}
 
                         {!selectMode &&
                           (isConfirming ? (
                             <div
                               className="flex items-center gap-1"
                               onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
                             >
                               <button
                                 type="button"
@@ -1038,6 +1105,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                                   : 'opacity-0 group-hover:opacity-100'
                               }`}
                               onClick={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
                             >
                               <button
                                 type="button"
@@ -1088,6 +1156,10 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           const markStyle = itemMark
                             ? resolveMarkStyle(itemMark, settings)
                             : null;
+                          const applyTreeSearch = hasSearchQuery;
+                          const isMatch =
+                            !applyTreeSearch ||
+                            itemMatchesSearch(item, searchQuery);
                           return (
                             <li key={item.id}>
                               <button
@@ -1100,7 +1172,9 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                                 className={`flex w-full items-center gap-1.5 border px-1.5 py-1 text-left transition-colors disabled:cursor-default disabled:opacity-60 ${
                                   itemActive
                                     ? 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
-                                    : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                                    : isMatch
+                                    ? 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                                    : 'border-transparent text-[var(--text-muted)] opacity-45 hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                                 }`}
                               >
                                 <FileText
@@ -1129,7 +1203,11 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                                   style={{ fontSize: `${itemTitleFontSize}px` }}
                                   className="min-w-0 flex-1 truncate"
                                 >
-                                  {item.title}
+                                  {renderHighlightedText(
+                                    item.title,
+                                    applyTreeSearch ? searchQuery : '',
+                                    false
+                                  )}
                                 </span>
                               </button>
                             </li>

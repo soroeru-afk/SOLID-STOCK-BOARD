@@ -15,6 +15,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Code2,
   Copy,
   Eraser,
@@ -103,6 +104,7 @@ import {
   TtsVoiceOption,
   updateLocalEdgeTtsVolume,
 } from '../lib/localEdgeTts';
+import { findMatchRanges } from '../lib/searchHighlight';
 
 export interface EditorPaneHandle {
   insertDivider: (divider: string) => void;
@@ -122,6 +124,7 @@ interface EditorPaneProps {
   categoryMedia: MediaAsset[];
   viewMode: EditorViewMode;
   settings: EditorSettings;
+  searchQuery?: string;
   ttsVoices: TtsVoiceOption[];
   onCheckLocalEdge?: () => Promise<boolean>;
   activeItemMark: MarkId | null;
@@ -168,6 +171,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       categoryMedia,
       viewMode,
       settings,
+      searchQuery = '',
       ttsVoices,
       onCheckLocalEdge,
       activeItemMark,
@@ -197,6 +201,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     ref
   ) => {
     const bodyEditorRef = useRef<VisualTextEditorHandle | null>(null);
+    const editWrapperRef = useRef<HTMLDivElement | null>(null);
     const previewScrollRef = useRef<HTMLDivElement | null>(null);
     const previewContentRef = useRef<HTMLDivElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -847,6 +852,131 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       settings.lineHeight,
       settings.fontFamily,
     ]);
+
+    const trimmedSearchQuery = searchQuery.trim();
+    const [activeHitIdx, setActiveHitIdx] = useState(0);
+    const [totalDomHits, setTotalDomHits] = useState(0);
+    const hitNavStateRef = useRef<{
+      itemId: string | null;
+      query: string;
+      viewMode: EditorViewMode;
+      activeIdx: number;
+      navNonce: number;
+    }>({
+      itemId: null,
+      query: '',
+      viewMode,
+      activeIdx: 0,
+      navNonce: 0,
+    });
+    const [hitNavNonce, setHitNavNonce] = useState(0);
+
+    const syncSearchHits = useCallback(
+      (shouldScroll: boolean, explicitIdx?: number) => {
+        const clearActiveMarks = (root: HTMLElement | null) => {
+          if (!root) return;
+          root
+            .querySelectorAll<HTMLElement>('[data-search-hit="true"][data-active-hit]')
+            .forEach((el) => el.removeAttribute('data-active-hit'));
+        };
+
+        if (!trimmedSearchQuery || !item) {
+          clearActiveMarks(previewContentRef.current);
+          clearActiveMarks(editWrapperRef.current);
+          setTotalDomHits(0);
+          setActiveHitIdx(0);
+          return;
+        }
+
+        const activeRoot =
+          viewMode === 'edit'
+            ? editWrapperRef.current
+            : previewContentRef.current;
+        const inactiveRoot =
+          viewMode === 'edit'
+            ? previewContentRef.current
+            : editWrapperRef.current;
+
+        clearActiveMarks(inactiveRoot);
+        clearActiveMarks(activeRoot);
+
+        const hits = activeRoot
+          ? Array.from(
+              activeRoot.querySelectorAll<HTMLElement>('[data-search-hit="true"]')
+            )
+          : [];
+
+        setTotalDomHits(hits.length);
+        if (hits.length === 0) {
+          setActiveHitIdx(0);
+          return;
+        }
+
+        const clampedIdx = Math.max(
+          0,
+          Math.min(hits.length - 1, explicitIdx ?? hitNavStateRef.current.activeIdx)
+        );
+        hitNavStateRef.current.activeIdx = clampedIdx;
+        setActiveHitIdx(clampedIdx);
+
+        const targetEl = hits[clampedIdx];
+        targetEl.dataset.activeHit = 'true';
+        if (shouldScroll) {
+          targetEl.scrollIntoView({
+            block: 'center',
+            inline: 'center',
+            behavior: 'smooth',
+          });
+        }
+      },
+      [trimmedSearchQuery, item, viewMode]
+    );
+
+    useEffect(() => {
+      const prev = hitNavStateRef.current;
+      const curItemId = item?.id ?? null;
+      const contextChanged =
+        prev.itemId !== curItemId ||
+        prev.query !== trimmedSearchQuery ||
+        prev.viewMode !== viewMode;
+      const explicitJump = prev.navNonce !== hitNavNonce;
+
+      if (contextChanged) {
+        hitNavStateRef.current = {
+          itemId: curItemId,
+          query: trimmedSearchQuery,
+          viewMode,
+          activeIdx: 0,
+          navNonce: hitNavNonce,
+        };
+      } else if (explicitJump) {
+        hitNavStateRef.current.navNonce = hitNavNonce;
+      }
+
+      const raf = requestAnimationFrame(() => {
+        syncSearchHits(
+          contextChanged || explicitJump,
+          contextChanged ? 0 : hitNavStateRef.current.activeIdx
+        );
+      });
+      return () => cancelAnimationFrame(raf);
+    }, [
+      item?.id,
+      item?.body,
+      trimmedSearchQuery,
+      viewMode,
+      isHtmlPreviewForItem,
+      hitNavNonce,
+      syncSearchHits,
+    ]);
+
+    const jumpToSearchHit = (delta: number) => {
+      if (totalDomHits <= 0) return;
+      const next = (activeHitIdx + delta + totalDomHits) % totalDomHits;
+      hitNavStateRef.current.activeIdx = next;
+      setActiveHitIdx(next);
+      setHitNavNonce((n) => n + 1);
+    };
 
     if (!item) {
       return (
@@ -1568,9 +1698,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             <div className="flex h-7 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
               {(
                 [
+                  { id: 'preview', label: dict.viewPreview },
                   { id: 'edit', label: dict.viewEdit },
                   { id: 'split', label: dict.viewSplit },
-                  { id: 'preview', label: dict.viewPreview },
                 ] as const
               ).map((mode) => (
                 <button
@@ -1743,42 +1873,132 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             }`}
           >
             {/* Prominent Document Title Header Inside Canvas */}
-            <div
-              className={`shrink-0 border-b px-5 pt-3.5 pb-2.5 ${
-                isWhiteboard
-                  ? 'border-[#E5E7EB] bg-white'
-                  : 'border-[var(--border-main)] bg-[var(--bg-input)]'
-              }`}
-            >
-              <input
-                type="text"
-                aria-label={dict.titleAria}
-                value={item.title}
-                onChange={(e) => onUpdateDraft({ title: e.target.value })}
-                onBlur={() => {
-                  if (!item.title.trim()) {
-                    const fallback =
-                      item.extension === 'html'
-                        ? stripExtension(item.fileName) || '無題'
-                        : '無題';
-                    onUpdateDraft({ title: fallback });
-                  }
-                }}
-                placeholder={dict.titlePlaceholder}
-                style={{
-                  fontSize: `${Math.max(18, settings.fontSize + 5)}px`,
-                }}
-                className={`w-full border-0 bg-transparent p-0 font-bold tracking-tight focus:outline-none ${editorFontClass} ${
-                  isWhiteboard
-                    ? 'text-[#000000] placeholder-[#9CA3AF]'
-                    : 'text-[var(--text-primary)] placeholder-[var(--text-muted)]'
-                }`}
-              />
-            </div>
+            {(() => {
+              const normalizedInkOpacity = Math.min(
+                100,
+                Math.max(30, settings.inkOpacity ?? 100)
+              );
+              const titleInkColor =
+                normalizedInkOpacity < 100
+                  ? isWhiteboard
+                    ? `rgba(0, 0, 0, ${normalizedInkOpacity / 100})`
+                    : `color-mix(in srgb, var(--text-primary) ${normalizedInkOpacity}%, transparent)`
+                  : undefined;
+              const bodyFallbackHits =
+                isHtmlPreview && viewMode !== 'edit' && trimmedSearchQuery
+                  ? findMatchRanges(item.body, trimmedSearchQuery).length
+                  : 0;
+              const displayedHitCount =
+                totalDomHits > 0 ? totalDomHits : bodyFallbackHits;
+              const titleMatches = Boolean(
+                trimmedSearchQuery &&
+                  item.title
+                    .toLowerCase()
+                    .includes(trimmedSearchQuery.toLowerCase())
+              );
+
+              return (
+                <div
+                  className={`flex shrink-0 items-center justify-between gap-3 border-b px-5 pt-3.5 pb-2.5 ${
+                    isWhiteboard
+                      ? 'border-[#E5E7EB] bg-white'
+                      : 'border-[var(--border-main)] bg-[var(--bg-input)]'
+                  }`}
+                >
+                  <input
+                    type="text"
+                    aria-label={dict.titleAria}
+                    value={item.title}
+                    onChange={(e) => onUpdateDraft({ title: e.target.value })}
+                    onBlur={() => {
+                      if (!item.title.trim()) {
+                        const fallback =
+                          item.extension === 'html'
+                            ? stripExtension(item.fileName) || '無題'
+                            : '無題';
+                        onUpdateDraft({ title: fallback });
+                      }
+                    }}
+                    placeholder={dict.titlePlaceholder}
+                    style={{
+                      fontSize: `${Math.max(18, settings.fontSize + 5)}px`,
+                      color: titleInkColor,
+                    }}
+                    className={`min-w-0 flex-1 border-0 bg-transparent p-0 font-bold tracking-tight focus:outline-none ${editorFontClass} ${
+                      isWhiteboard
+                        ? 'text-[#000000] placeholder-[#9CA3AF]'
+                        : 'text-[var(--text-primary)] placeholder-[var(--text-muted)]'
+                    }`}
+                  />
+
+                  {trimmedSearchQuery && (displayedHitCount > 0 || titleMatches) && (
+                    <div
+                      className={`no-print flex shrink-0 items-center border font-mono-tabular text-[11px] ${
+                        isWhiteboard
+                          ? 'border-[#D1D5DB] bg-[#F9FAFB] text-[#374151]'
+                          : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {totalDomHits > 0 ? (
+                        <>
+                          <span className="px-2 py-0.5">
+                            {dict.searchHitsLabel}{' '}
+                            <strong
+                              className={
+                                isWhiteboard
+                                  ? 'text-[#111827]'
+                                  : 'text-[var(--text-primary)]'
+                              }
+                            >
+                              {activeHitIdx + 1}/{totalDomHits}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => jumpToSearchHit(-1)}
+                            title={dict.searchPrevHitTitle}
+                            aria-label={dict.searchPrevHitTitle}
+                            className={`flex h-6 w-6 items-center justify-center border-l transition-colors ${
+                              isWhiteboard
+                                ? 'border-[#D1D5DB] hover:bg-[#E5E7EB] text-[#111827]'
+                                : 'border-[var(--border-main)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => jumpToSearchHit(1)}
+                            title={dict.searchNextHitTitle}
+                            aria-label={dict.searchNextHitTitle}
+                            className={`flex h-6 w-6 items-center justify-center border-l transition-colors ${
+                              isWhiteboard
+                                ? 'border-[#D1D5DB] hover:bg-[#E5E7EB] text-[#111827]'
+                                : 'border-[var(--border-main)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      ) : displayedHitCount > 0 ? (
+                        <span className="px-2 py-0.5">
+                          {dict.searchHitsLabel} {displayedHitCount}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5">
+                          {dict.searchTitleMatchOnly}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="flex flex-1 min-h-0 overflow-hidden">
               {(viewMode === 'edit' || viewMode === 'split') && (
                 <div
+                  ref={editWrapperRef}
                   className={`flex flex-1 min-w-0 flex-col ${
                     viewMode === 'split'
                       ? isWhiteboard
@@ -1795,8 +2015,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                     fontSize={settings.fontSize}
                     fontWeight={settings.fontWeight ?? 400}
                     lineHeight={settings.lineHeight}
+                    inkOpacity={settings.inkOpacity ?? 100}
                     fontClass={editorFontClass}
                     isWhiteboard={isWhiteboard}
+                    highlightQuery={searchQuery}
                     writingDirection={writingDirection}
                     placeholder={dict.editorPlaceholder}
                     jumpToStartTitle={dict.jumpToStartTitle}
@@ -1868,13 +2090,21 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                         content={item.body}
                         extension={item.extension}
                         categoryName={item.categoryName}
+                        documentTitle={item.title}
+                        suppressDuplicateTitle={
+                          viewMode === 'preview' &&
+                          !isVertical &&
+                          item.extension === 'md'
+                        }
                         whiteboardMode={isWhiteboard}
                         fontSize={settings.fontSize}
                         fontWeight={settings.fontWeight ?? 400}
                         lineHeight={settings.lineHeight}
+                        inkOpacity={settings.inkOpacity ?? 100}
                         fontFamily={settings.fontFamily}
                         writingDirection={writingDirection}
                         visualMarks={visualMarks}
+                        highlightQuery={searchQuery}
                         dict={dict}
                         resolveMediaUrl={resolveMediaUrl}
                         onToggleChecklistLine={handleToggleChecklistLine}

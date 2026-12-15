@@ -1310,9 +1310,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           <>
             {renderSectionHeader('typography', dict.secTypography, isCollapsed)}
             {!isCollapsed && (
-              <div className="space-y-3">
+              <div className="space-y-2">
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
                     <span className="text-[var(--text-secondary)]">
                       {dict.fontFamilyLabel}
                     </span>
@@ -1342,79 +1342,118 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--text-secondary)]">
-                      {dict.fontSizeLabel}
-                    </span>
-                    <span className="font-mono-tabular text-[var(--text-primary)]">
-                      {settings.fontSize}PX
-                    </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.fontSizeLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
+                        {dict.fontSizeLabel}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
+                        {settings.fontSize}PX
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={11}
+                      max={28}
+                      step={1}
+                      value={settings.fontSize}
+                      onChange={(e) =>
+                        onUpdateSettings({ fontSize: Number(e.target.value) })
+                      }
+                      className="square-slider block w-full"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={11}
-                    max={28}
-                    step={1}
-                    value={settings.fontSize}
-                    onChange={(e) =>
-                      onUpdateSettings({ fontSize: Number(e.target.value) })
-                    }
-                    className="square-slider w-full"
-                  />
+
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.fontWeightLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
+                        {dict.fontWeightLabel}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
+                        {settings.fontWeight ?? 400}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={400}
+                      max={700}
+                      step={100}
+                      value={settings.fontWeight ?? 400}
+                      onChange={(e) =>
+                        onUpdateSettings({ fontWeight: Number(e.target.value) })
+                      }
+                      className="square-slider block w-full"
+                    />
+                  </div>
+
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.lineHeightLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
+                        {dict.lineHeightLabel}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
+                        {settings.lineHeight.toFixed(1)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1.2}
+                      max={2.4}
+                      step={0.1}
+                      value={settings.lineHeight}
+                      onChange={(e) =>
+                        onUpdateSettings({ lineHeight: Number(e.target.value) })
+                      }
+                      className="square-slider block w-full"
+                    />
+                  </div>
+
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.inkOpacityLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
+                        {dict.inkOpacityLabel}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
+                        {settings.inkOpacity ?? 100}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={30}
+                      max={100}
+                      step={5}
+                      value={settings.inkOpacity ?? 100}
+                      onChange={(e) =>
+                        onUpdateSettings({ inkOpacity: Number(e.target.value) })
+                      }
+                      className="square-slider block w-full"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--text-secondary)]">
-                      {dict.fontWeightLabel}
-                    </span>
-                    <span className="font-mono-tabular text-[var(--text-primary)]">
-                      {settings.fontWeight ?? 400}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={400}
-                    max={700}
-                    step={100}
-                    value={settings.fontWeight ?? 400}
-                    onChange={(e) =>
-                      onUpdateSettings({ fontWeight: Number(e.target.value) })
-                    }
-                    className="square-slider w-full"
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--text-secondary)]">
-                      {dict.lineHeightLabel}
-                    </span>
-                    <span className="font-mono-tabular text-[var(--text-primary)]">
-                      {settings.lineHeight.toFixed(1)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1.2}
-                    max={2.4}
-                    step={0.1}
-                    value={settings.lineHeight}
-                    onChange={(e) =>
-                      onUpdateSettings({ lineHeight: Number(e.target.value) })
-                    }
-                    className="square-slider w-full"
-                  />
-                </div>
-
-                <div className="space-y-3 border-t border-[var(--border-main)] pt-2.5">
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--text-secondary)]">
+                <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--border-main)] pt-2">
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.categoryFontSizeLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
                         {dict.categoryFontSizeLabel}
                       </span>
-                      <span className="font-mono-tabular text-[var(--text-primary)]">
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
                         {settings.categoryFontSize ?? 13}PX
                       </span>
                     </div>
@@ -1429,16 +1468,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           categoryFontSize: Number(e.target.value),
                         })
                       }
-                      className="square-slider w-full"
+                      className="square-slider block w-full"
                     />
                   </div>
 
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--text-secondary)]">
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.itemTitleFontSizeLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
                         {dict.itemTitleFontSizeLabel}
                       </span>
-                      <span className="font-mono-tabular text-[var(--text-primary)]">
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
                         {settings.itemTitleFontSize ?? 13}PX
                       </span>
                     </div>
@@ -1453,7 +1495,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           itemTitleFontSize: Number(e.target.value),
                         })
                       }
-                      className="square-slider w-full"
+                      className="square-slider block w-full"
                     />
                   </div>
                 </div>

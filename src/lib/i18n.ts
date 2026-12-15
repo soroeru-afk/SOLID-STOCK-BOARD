@@ -4,6 +4,15 @@ export interface UiDictionary {
   // Header
   searchPlaceholder: string;
   clearSearch: string;
+  searchScopeAll: string;
+  searchScopeCategory: string;
+  searchScopeAllTitle: string;
+  searchScopeCategoryTitle: string;
+  globalSearchTitle: string;
+  searchHitsLabel: string;
+  searchPrevHitTitle: string;
+  searchNextHitTitle: string;
+  searchTitleMatchOnly: string;
   fontSizeAria: string;
   sizePrefix: string;
   fontPrefix: string;
@@ -83,6 +92,12 @@ export interface UiDictionary {
   cancelEditTitle: string;
   batchMarkTitle: string;
   batchMarkCountSuffix: string;
+  moveToCategoryBtn: string;
+  moveToCategoryTitle: string;
+  moveTargetCategoryLabel: string;
+  noOtherCategories: string;
+  selectedCountSuffix: string;
+  activeOpenLabel: string;
   filterAll: string;
   statusMap: Record<ItemStatus, string>;
   selectCategoryPrompt: string;
@@ -193,6 +208,7 @@ export interface UiDictionary {
   fontSizeLabel: string;
   fontWeightLabel: string;
   lineHeightLabel: string;
+  inkOpacityLabel: string;
   categoryFontSizeLabel: string;
   itemTitleFontSizeLabel: string;
   fontMono: string;
@@ -309,8 +325,17 @@ export interface UiDictionary {
 }
 
 const JA: UiDictionary = {
-  searchPlaceholder: 'タイトル・本文・ファイル名で検索...',
+  searchPlaceholder: 'タイトル・本文・ファイル名で検索',
   clearSearch: '検索をクリア',
+  searchScopeAll: '全体',
+  searchScopeCategory: 'カテゴリ',
+  searchScopeAllTitle: 'すべてのカテゴリを対象に検索',
+  searchScopeCategoryTitle: '現在選択中のカテゴリ内のみ検索',
+  globalSearchTitle: '全体検索',
+  searchHitsLabel: '一致',
+  searchPrevHitTitle: '前の一致箇所へ移動',
+  searchNextHitTitle: '次の一致箇所へ移動',
+  searchTitleMatchOnly: 'タイトル一致',
   fontSizeAria: '文字サイズ',
   sizePrefix: 'SIZE',
   fontPrefix: 'FONT',
@@ -388,6 +413,12 @@ const JA: UiDictionary = {
   cancelEditTitle: '編集をキャンセル',
   batchMarkTitle: '選択中のメモのマークを一括変更',
   batchMarkCountSuffix: '件',
+  moveToCategoryBtn: 'MOVE',
+  moveToCategoryTitle: '選択したメモを別カテゴリへ移動',
+  moveTargetCategoryLabel: '移動先カテゴリ',
+  noOtherCategories: '移動先の他カテゴリがありません',
+  selectedCountSuffix: '件選択中',
+  activeOpenLabel: '表示中',
   filterAll: 'すべて',
   statusMap: {
     未着手: '未着手',
@@ -501,6 +532,7 @@ const JA: UiDictionary = {
   fontSizeLabel: '文字サイズ',
   fontWeightLabel: '文字の太さ',
   lineHeightLabel: '行間',
+  inkOpacityLabel: '文字の濃さ',
   categoryFontSizeLabel: 'カテゴリ文字サイズ',
   itemTitleFontSizeLabel: 'タイトル文字サイズ',
   fontMono: '等幅',
@@ -612,8 +644,17 @@ const JA: UiDictionary = {
 };
 
 const EN: UiDictionary = {
-  searchPlaceholder: 'Search title, content, or filename...',
+  searchPlaceholder: 'Search title, content, filename',
   clearSearch: 'Clear search',
+  searchScopeAll: 'ALL',
+  searchScopeCategory: 'CAT',
+  searchScopeAllTitle: 'Search across all categories',
+  searchScopeCategoryTitle: 'Search within selected category only',
+  globalSearchTitle: 'ALL CATEGORIES',
+  searchHitsLabel: 'HITS',
+  searchPrevHitTitle: 'Previous match',
+  searchNextHitTitle: 'Next match',
+  searchTitleMatchOnly: 'Title match',
   fontSizeAria: 'Font Size',
   sizePrefix: 'SIZE',
   fontPrefix: 'FONT',
@@ -691,6 +732,12 @@ const EN: UiDictionary = {
   cancelEditTitle: 'Cancel Edit',
   batchMarkTitle: 'Batch change mark for selected notes',
   batchMarkCountSuffix: ' selected',
+  moveToCategoryBtn: 'MOVE',
+  moveToCategoryTitle: 'Move selected note(s) to another category',
+  moveTargetCategoryLabel: 'Move to Category',
+  noOtherCategories: 'No other categories available',
+  selectedCountSuffix: ' selected',
+  activeOpenLabel: 'OPEN',
   filterAll: 'ALL',
   statusMap: {
     未着手: 'TODO',
@@ -804,6 +851,7 @@ const EN: UiDictionary = {
   fontSizeLabel: 'FONT SIZE',
   fontWeightLabel: 'FONT WEIGHT',
   lineHeightLabel: 'LINE HEIGHT',
+  inkOpacityLabel: 'INK OPACITY',
   categoryFontSizeLabel: 'CATEGORY SIZE',
   itemTitleFontSizeLabel: 'TITLE SIZE',
   fontMono: 'MONO',

@@ -14,19 +14,28 @@ import {
   sanitizeHtmlForPreview,
 } from '../lib/markdown';
 import { buildVisualSegments } from '../lib/visualMarks';
+import {
+  findMatchRanges,
+  highlightHtmlDocumentMatches,
+  renderHighlightedText,
+} from '../lib/searchHighlight';
 import { UiDictionary } from '../lib/i18n';
 
 interface MarkdownPreviewProps {
   content: string;
   extension: SupportedExtension;
   categoryName: string;
+  documentTitle?: string;
+  suppressDuplicateTitle?: boolean;
   whiteboardMode: boolean;
   fontSize: number;
   fontWeight?: number;
   lineHeight: number;
+  inkOpacity?: number;
   fontFamily: EditorFontFamily;
   writingDirection?: WritingDirection;
   visualMarks?: VisualTextMark[];
+  highlightQuery?: string;
   dict: UiDictionary;
   resolveMediaUrl: (
     categoryName: string,
@@ -272,7 +281,12 @@ const YouTubeEmbedRenderer: React.FC<{
   );
 };
 
-function renderInline(text: string, whiteboardMode: boolean): React.ReactNode[] {
+function renderInline(
+  text: string,
+  whiteboardMode: boolean,
+  highlightQuery = '',
+  customInkActive = false
+): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
   const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(([^)]+)\))/g;
   let lastIndex = 0;
@@ -281,7 +295,15 @@ function renderInline(text: string, whiteboardMode: boolean): React.ReactNode[] 
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      tokens.push(text.slice(lastIndex, match.index));
+      tokens.push(
+        <React.Fragment key={`t-${keyIdx++}`}>
+          {renderHighlightedText(
+            text.slice(lastIndex, match.index),
+            highlightQuery,
+            whiteboardMode
+          )}
+        </React.Fragment>
+      );
     }
     const raw = match[0];
     if (raw.startsWith('`') && raw.endsWith('`')) {
@@ -294,7 +316,11 @@ function renderInline(text: string, whiteboardMode: boolean): React.ReactNode[] 
               : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
           }`}
         >
-          {raw.slice(1, -1)}
+          {renderHighlightedText(
+            raw.slice(1, -1),
+            highlightQuery,
+            whiteboardMode
+          )}
         </code>
       );
     } else if (raw.startsWith('**') && raw.endsWith('**')) {
@@ -302,16 +328,28 @@ function renderInline(text: string, whiteboardMode: boolean): React.ReactNode[] 
         <strong
           key={`b-${keyIdx++}`}
           className={`font-semibold ${
-            whiteboardMode ? 'text-black' : 'text-[var(--text-primary)]'
+            customInkActive
+              ? 'text-inherit'
+              : whiteboardMode
+              ? 'text-black'
+              : 'text-[var(--text-primary)]'
           }`}
         >
-          {raw.slice(2, -2)}
+          {renderHighlightedText(
+            raw.slice(2, -2),
+            highlightQuery,
+            whiteboardMode
+          )}
         </strong>
       );
     } else if (raw.startsWith('*') && raw.endsWith('*')) {
       tokens.push(
         <em key={`i-${keyIdx++}`} className="italic">
-          {raw.slice(1, -1)}
+          {renderHighlightedText(
+            raw.slice(1, -1),
+            highlightQuery,
+            whiteboardMode
+          )}
         </em>
       );
     } else if (raw.startsWith('[')) {
@@ -336,47 +374,83 @@ function renderInline(text: string, whiteboardMode: boolean): React.ReactNode[] 
                   : 'text-[var(--text-primary)] decoration-[var(--text-muted)] hover:text-[var(--accent)]'
               }`}
             >
-              {label}
+              {renderHighlightedText(label, highlightQuery, whiteboardMode)}
             </a>
           );
         } else {
           tokens.push(
             <span key={`s-${keyIdx++}`} className="font-mono-tabular opacity-75">
-              {label} ({url})
+              {renderHighlightedText(
+                `${label} (${url})`,
+                highlightQuery,
+                whiteboardMode
+              )}
             </span>
           );
         }
       } else {
-        tokens.push(raw);
+        tokens.push(
+          <React.Fragment key={`r-${keyIdx++}`}>
+            {renderHighlightedText(raw, highlightQuery, whiteboardMode)}
+          </React.Fragment>
+        );
       }
     }
     lastIndex = match.index + raw.length;
   }
 
   if (lastIndex < text.length) {
-    tokens.push(text.slice(lastIndex));
+    tokens.push(
+      <React.Fragment key={`tail-${keyIdx++}`}>
+        {renderHighlightedText(
+          text.slice(lastIndex),
+          highlightQuery,
+          whiteboardMode
+        )}
+      </React.Fragment>
+    );
   }
 
   return tokens;
+}
+
+function normalizeHeadingForCompare(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   content,
   extension,
   categoryName,
+  documentTitle = '',
+  suppressDuplicateTitle = false,
   whiteboardMode,
   fontSize,
   fontWeight = 400,
   lineHeight,
+  inkOpacity = 100,
   fontFamily,
   writingDirection = 'horizontal',
   visualMarks = [],
+  highlightQuery = '',
   dict,
   resolveMediaUrl,
   onToggleChecklistLine,
   onExpandMedia,
 }) => {
   const isVertical = writingDirection === 'vertical';
+  const normalizedOpacity = Math.min(100, Math.max(30, inkOpacity));
+  const customInkActive = normalizedOpacity < 100;
+  const resolvedInkColor = customInkActive
+    ? whiteboardMode
+      ? `rgba(17, 24, 39, ${normalizedOpacity / 100})`
+      : `color-mix(in srgb, var(--text-primary) ${normalizedOpacity}%, transparent)`
+    : undefined;
   const fontClass =
     fontFamily === 'mono'
       ? 'font-mono-tabular'
@@ -385,7 +459,11 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       : fontFamily === 'meiryo'
       ? 'font-meiryo'
       : '';
-  const bodyColor = whiteboardMode ? 'text-[#111827]' : 'text-[var(--text-primary)]';
+  const bodyColor = customInkActive
+    ? 'text-[var(--ink-color)]'
+    : whiteboardMode
+    ? 'text-[#111827]'
+    : 'text-[var(--text-primary)]';
   const mutedColor = whiteboardMode ? 'text-[#64748B]' : 'text-[var(--text-muted)]';
   const borderClass = whiteboardMode ? 'border-[#CBD5E1]' : 'border-[var(--border-main)]';
   const codeBoxClass = whiteboardMode
@@ -398,6 +476,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     lineHeight,
     writingMode: isVertical ? 'vertical-rl' : undefined,
     textOrientation: isVertical ? 'mixed' : undefined,
+    ...(resolvedInkColor
+      ? ({ '--ink-color': resolvedInkColor } as React.CSSProperties)
+      : {}),
   };
 
   const shouldRenderAsHtml =
@@ -415,7 +496,10 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       );
     }
 
-    const sanitized = sanitizeHtmlForPreview(content);
+    const sanitized = highlightHtmlDocumentMatches(
+      sanitizeHtmlForPreview(content),
+      highlightQuery
+    );
     const resolvedFontFamily =
       fontFamily === 'mono'
         ? "'IBM Plex Mono', 'Noto Sans JP', ui-monospace, monospace"
@@ -425,8 +509,11 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         ? "'Meiryo', 'メイリオ', 'Hiragino Kaku Gothic ProN', sans-serif"
         : "'Plus Jakarta Sans', 'Noto Sans JP', system-ui, sans-serif";
 
+    const alpha = normalizedOpacity / 100;
     const baseBg = whiteboardMode ? '#FFFFFF' : '#0F1216';
-    const baseText = whiteboardMode ? '#111827' : '#ECEFF4';
+    const baseText = whiteboardMode
+      ? `rgba(17, 24, 39, ${alpha})`
+      : `rgba(236, 239, 244, ${alpha})`;
     const baseMuted = whiteboardMode ? '#64748B' : '#A3ACB9';
     const baseBorder = whiteboardMode ? '#CBD5E1' : '#2E3440';
     const baseCodeBg = whiteboardMode ? '#F1F5F9' : '#1B202A';
@@ -456,6 +543,12 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       blockquote { border-left: 3px solid ${baseBorder}; margin: 12px 0; padding: 6px 14px; color: ${baseMuted}; }
       hr { border: 0; border-top: 1px solid ${baseBorder}; margin: 16px 0; }
       a { color: #D97706; }
+      mark.ssb-search-hit {
+        background: ${whiteboardMode ? 'rgba(217, 119, 6, 0.16)' : 'rgba(245, 158, 11, 0.20)'};
+        color: inherit;
+        box-shadow: inset 0 -1px 0 ${whiteboardMode ? 'rgba(217, 119, 6, 0.34)' : 'rgba(245, 158, 11, 0.38)'};
+        border-radius: 1px;
+      }
     </style>`;
 
     let srcDoc: string;
@@ -501,8 +594,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
               ? 'whitespace-pre-wrap break-words'
               : 'overflow-x-auto'
           } ${codeBoxClass}`}
+          style={resolvedInkColor ? { color: resolvedInkColor } : undefined}
         >
-          {formatted}
+          {renderHighlightedText(formatted, highlightQuery, whiteboardMode)}
         </pre>
       </div>
     );
@@ -538,17 +632,54 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           end: Math.min(joined.length, m.end - bufferStartOffset),
         }));
       const segments = buildVisualSegments(joined, localMarks);
+      const hitRanges = findMatchRanges(joined, highlightQuery);
+      const hitClass = whiteboardMode
+        ? 'ssb-search-hit ssb-search-hit-wb'
+        : 'ssb-search-hit ssb-search-hit-dark';
       const largePx = Math.round(fontSize * 1.35);
 
+      const renderSegWithHits = (segText: string, segStart: number) => {
+        if (hitRanges.length === 0) return segText;
+        const segEnd = segStart + segText.length;
+        const nodes: React.ReactNode[] = [];
+        let cursor = segStart;
+        hitRanges.forEach((hr, hIdx) => {
+          if (hr.end <= cursor || hr.start >= segEnd) return;
+          const overlapStart = Math.max(cursor, hr.start);
+          const overlapEnd = Math.min(segEnd, hr.end);
+          if (overlapStart > cursor) {
+            nodes.push(segText.slice(cursor - segStart, overlapStart - segStart));
+          }
+          nodes.push(
+            <mark
+              key={`h-${segStart}-${hIdx}`}
+              data-search-hit="true"
+              className={hitClass}
+            >
+              {segText.slice(overlapStart - segStart, overlapEnd - segStart)}
+            </mark>
+          );
+          cursor = overlapEnd;
+        });
+        if (cursor < segEnd) {
+          nodes.push(segText.slice(cursor - segStart));
+        }
+        return nodes.length > 0 ? nodes : segText;
+      };
+
+      let segCursor = 0;
       txtNodes.push(
         <pre
           key={`txt-${keySuffix}`}
           className={`whitespace-pre-wrap break-words ${fontClass} ${bodyColor}`}
           style={textStyle}
         >
-          {segments.map((seg, segIdx) =>
-            !seg.bold && !seg.large ? (
-              <React.Fragment key={segIdx}>{seg.text}</React.Fragment>
+          {segments.map((seg, segIdx) => {
+            const segStart = segCursor;
+            segCursor += seg.text.length;
+            const segContent = renderSegWithHits(seg.text, segStart);
+            return !seg.bold && !seg.large ? (
+              <React.Fragment key={segIdx}>{segContent}</React.Fragment>
             ) : (
               <span
                 key={segIdx}
@@ -557,10 +688,10 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
                   fontSize: seg.large ? `${largePx}px` : undefined,
                 }}
               >
-                {seg.text}
+                {segContent}
               </span>
-            )
-          )}
+            );
+          })}
         </pre>
       );
       textBuffer = [];
@@ -657,6 +788,26 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   const elements: React.ReactNode[] = [];
   let i = 0;
 
+  if (suppressDuplicateTitle) {
+    let firstNonEmpty = 0;
+    while (firstNonEmpty < lines.length && !lines[firstNonEmpty].trim()) {
+      firstNonEmpty++;
+    }
+    if (firstNonEmpty < lines.length) {
+      const h1Match = lines[firstNonEmpty].match(/^#\s+(.+)$/);
+      if (h1Match) {
+        const normalizedH1 = normalizeHeadingForCompare(h1Match[1]);
+        const normalizedTitle = normalizeHeadingForCompare(documentTitle);
+        if (normalizedTitle && normalizedH1 === normalizedTitle) {
+          i = firstNonEmpty + 1;
+          while (i < lines.length && !lines[i].trim()) {
+            i++;
+          }
+        }
+      }
+    }
+  }
+
   while (i < lines.length) {
     const line = lines[i];
 
@@ -684,7 +835,13 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
                 : 'overflow-x-auto'
             }`}
           >
-            <code>{codeLines.join('\n')}</code>
+            <code>
+              {renderHighlightedText(
+                codeLines.join('\n'),
+                highlightQuery,
+                whiteboardMode
+              )}
+            </code>
           </pre>
         </div>
       );
@@ -767,7 +924,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           : `mt-3 mb-1 text-[1em] font-semibold ${bodyColor}`;
       elements.push(
         <div key={`h-${i}`} className={cls}>
-          {renderInline(text, whiteboardMode)}
+          {renderInline(text, whiteboardMode, highlightQuery, customInkActive)}
         </div>
       );
       i++;
@@ -797,7 +954,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           }`}
         >
           {quoteLines.map((q, idx) => (
-            <p key={idx}>{renderInline(q, whiteboardMode)}</p>
+            <p key={idx}>
+              {renderInline(q, whiteboardMode, highlightQuery, customInkActive)}
+            </p>
           ))}
         </blockquote>
       );
@@ -838,7 +997,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
               checked ? `${mutedColor} line-through` : bodyColor
             }
           >
-            {renderInline(label, whiteboardMode)}
+            {renderInline(label, whiteboardMode, highlightQuery, customInkActive)}
           </span>
         </button>
       );
@@ -862,7 +1021,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           className={`my-2 space-y-1 pl-5 list-disc ${bodyColor}`}
         >
           {listItems.map((itemText, idx) => (
-            <li key={idx}>{renderInline(itemText, whiteboardMode)}</li>
+            <li key={idx}>
+              {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
+            </li>
           ))}
         </ul>
       );
@@ -885,7 +1046,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           className={`my-2 space-y-1 pl-5 list-decimal ${bodyColor}`}
         >
           {listItems.map((itemText, idx) => (
-            <li key={idx}>{renderInline(itemText, whiteboardMode)}</li>
+            <li key={idx}>
+              {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
+            </li>
           ))}
         </ol>
       );
@@ -902,13 +1065,21 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
 
     elements.push(
       <p key={`p-${i}`} className={`my-1 ${bodyColor}`}>
-        {renderInline(line, whiteboardMode)}
+        {renderInline(line, whiteboardMode, highlightQuery, customInkActive)}
       </p>
     );
     i++;
   }
 
   if (elements.length === 0) {
+    if (suppressDuplicateTitle && content.trim()) {
+      return (
+        <div
+          className={`space-y-0.5 ${isVertical ? 'h-full' : ''} ${fontClass}`}
+          style={textStyle}
+        />
+      );
+    }
     return (
       <p className={`text-sm ${isVertical ? 'h-full' : ''} ${mutedColor}`} style={textStyle}>
         エディタに入力するか、画像・動画をドラッグ＆ドロップしてください。

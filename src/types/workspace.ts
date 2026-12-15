@@ -46,6 +46,7 @@ export interface EditorSettings {
   fontSize: number;
   fontWeight: number;
   lineHeight: number;
+  inkOpacity?: number;
   fontFamily: EditorFontFamily;
   categoryFontSize?: number;
   itemTitleFontSize?: number;
