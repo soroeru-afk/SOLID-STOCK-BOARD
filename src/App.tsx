@@ -131,6 +131,8 @@ const DEFAULT_WIDTHS: PaneWidths = {
   panel: 290,
 };
 
+const MIN_EDITOR_WIDTH = 630;
+
 const THEME_META: Record<
   AppTheme,
   { label: string; swatch: string; next: AppTheme }
@@ -209,6 +211,8 @@ export default function App({ initialWorkspace }: AppProps) {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
+  const [panelFindQuery, setPanelFindQuery] = useState('');
+  const [panelFindActive, setPanelFindActive] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ItemStatus | 'すべて'>('すべて');
   const [sortOption, setSortOption] = useState<SortOption>('manual');
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
@@ -330,6 +334,7 @@ export default function App({ initialWorkspace }: AppProps) {
   }, []);
 
   const editorRef = useRef<EditorPaneHandle | null>(null);
+  const workspaceRowRef = useRef<HTMLDivElement | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const openStandaloneInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -415,13 +420,61 @@ export default function App({ initialWorkspace }: AppProps) {
 
       const onMove = (ev: PointerEvent) => {
         const delta = ev.clientX - startX;
+        const containerWidth =
+          workspaceRowRef.current?.clientWidth ?? window.innerWidth;
+        const activePanelWidth = settings.showControlPanel
+          ? paneWidths.panel
+          : 40;
+        const resizersWidth = settings.showControlPanel ? 3 : 2;
         let nextVal = startWidth;
         if (pane === 'left') {
-          nextVal = Math.min(380, Math.max(150, startWidth + delta));
+          const proposed = startWidth + delta;
+          const maxByEditor = Math.min(
+            380,
+            Math.max(
+              150,
+              containerWidth -
+                paneWidths.center -
+                activePanelWidth -
+                resizersWidth -
+                MIN_EDITOR_WIDTH
+            )
+          );
+          const hardMax =
+            proposed > startWidth ? Math.max(startWidth, maxByEditor) : 380;
+          nextVal = Math.min(hardMax, Math.max(150, proposed));
         } else if (pane === 'center') {
-          nextVal = Math.min(500, Math.max(210, startWidth + delta));
+          const proposed = startWidth + delta;
+          const maxByEditor = Math.min(
+            500,
+            Math.max(
+              210,
+              containerWidth -
+                paneWidths.left -
+                activePanelWidth -
+                resizersWidth -
+                MIN_EDITOR_WIDTH
+            )
+          );
+          const hardMax =
+            proposed > startWidth ? Math.max(startWidth, maxByEditor) : 500;
+          nextVal = Math.min(hardMax, Math.max(210, proposed));
         } else {
-          nextVal = Math.min(480, Math.max(230, startWidth - delta));
+          const proposed = startWidth - delta;
+          const maxByEditor = Math.min(
+            480,
+            Math.max(
+              230,
+              containerWidth -
+                paneWidths.left -
+                paneWidths.center -
+                resizersWidth -
+                MIN_EDITOR_WIDTH
+            )
+          );
+          const hardMax =
+            proposed > startWidth ? Math.max(startWidth, maxByEditor) : 480;
+          nextVal = Math.min(hardMax, Math.max(230, proposed));
         }
         setPaneWidths((prev) => {
           const updated = { ...prev, [pane]: nextVal };
@@ -440,7 +493,7 @@ export default function App({ initialWorkspace }: AppProps) {
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
-    [paneWidths]
+    [paneWidths, settings.showControlPanel]
   );
 
   useEffect(() => {
@@ -933,6 +986,7 @@ export default function App({ initialWorkspace }: AppProps) {
     }
 
     setSearchQuery('');
+    setPanelFindActive(false);
     setStatusFilter('すべて');
     setCheckedItemIds([]);
     setCheckedCategories([]);
@@ -971,6 +1025,7 @@ export default function App({ initialWorkspace }: AppProps) {
     setItemMarksMap({});
     setVisualMarksMap({});
     setSearchQuery('');
+    setPanelFindActive(false);
     setStatusFilter('すべて');
     setCanUndo(false);
     setCanRedo(false);
@@ -2823,14 +2878,20 @@ export default function App({ initialWorkspace }: AppProps) {
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPanelFindActive(false);
+              }}
               placeholder={dict.searchPlaceholder}
               className="h-7 w-full border border-[var(--border-main)] bg-[var(--bg-input)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setPanelFindActive(false);
+                }}
                 aria-label={dict.clearSearch}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
@@ -3141,7 +3202,10 @@ export default function App({ initialWorkspace }: AppProps) {
       )}
 
       {/* 3-Pane Layout + Collapsible Control Panel with Draggable Column Resizers */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div
+        ref={workspaceRowRef}
+        className="flex flex-1 min-h-0 overflow-x-auto overflow-y-hidden"
+      >
         <CategoryPane
           width={paneWidths.left}
           dict={dict}
@@ -3227,6 +3291,8 @@ export default function App({ initialWorkspace }: AppProps) {
           viewMode={viewMode}
           settings={settings}
           searchQuery={searchQuery}
+          panelFindQuery={panelFindQuery}
+          panelFindActive={panelFindActive}
           ttsVoices={ttsVoices}
           onCheckLocalEdge={handleCheckLocalEdge}
           activeItemMark={selectedItem ? getItemMark(selectedItem) : null}
@@ -3280,8 +3346,35 @@ export default function App({ initialWorkspace }: AppProps) {
           onTransformText={(mode) => editorRef.current?.transformText(mode)}
           onCleanText={(mode) => editorRef.current?.cleanText(mode)}
           onInsertDivider={(div) => editorRef.current?.insertDivider(div)}
-          onFindNext={(q) => editorRef.current?.findNext(q) ?? false}
-          onReplaceOne={(f, r) => editorRef.current?.replaceOne(f, r) ?? false}
+          findQuery={panelFindQuery}
+          onFindQueryChange={(q) => {
+            setPanelFindQuery(q);
+            if (!q.trim()) {
+              setPanelFindActive(false);
+            }
+            editorRef.current?.resetFindCursor();
+          }}
+          onClearFind={() => {
+            setPanelFindQuery('');
+            setPanelFindActive(false);
+            editorRef.current?.resetFindCursor();
+          }}
+          onFindNext={(q) => {
+            setPanelFindQuery(q);
+            setPanelFindActive(true);
+            return (
+              editorRef.current?.findNext(q) ?? {
+                found: false,
+                index: 0,
+                total: 0,
+              }
+            );
+          }}
+          onReplaceOne={(f, r) => {
+            setPanelFindQuery(f);
+            setPanelFindActive(true);
+            return editorRef.current?.replaceOne(f, r) ?? false;
+          }}
           onReplaceAll={(f, r) => editorRef.current?.replaceAll(f, r) ?? 0}
           backupBusy={backupBusy}
           onExportBackup={() => void handleExportBackup()}

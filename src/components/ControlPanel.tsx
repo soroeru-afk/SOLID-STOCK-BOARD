@@ -45,6 +45,7 @@ import {
   TtsVoiceOption,
   updateLocalEdgeTtsVolume,
 } from '../lib/localEdgeTts';
+import { FindNextResult } from './EditorPane';
 
 type PanelSectionId =
   | 'status'
@@ -136,7 +137,10 @@ interface ControlPanelProps {
   onTransformText: (mode: 'case' | 'width' | 'kana') => void;
   onCleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
   onInsertDivider: (divider: string) => void;
-  onFindNext: (query: string) => boolean;
+  findQuery: string;
+  onFindQueryChange: (query: string) => void;
+  onClearFind: () => void;
+  onFindNext: (query: string) => FindNextResult;
   onReplaceOne: (findQuery: string, replaceWith: string) => boolean;
   onReplaceAll: (findQuery: string, replaceWith: string) => number;
   backupBusy: 'idle' | 'exporting' | 'comparing';
@@ -169,6 +173,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onTransformText,
   onCleanText,
   onInsertDivider,
+  findQuery,
+  onFindQueryChange,
+  onClearFind,
   onFindNext,
   onReplaceOne,
   onReplaceAll,
@@ -185,9 +192,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onCheckLocalEdge,
   onStopNoteSpeech,
 }) => {
-  const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
   const [findNotice, setFindNotice] = useState<string | null>(null);
+  const [findDragOver, setFindDragOver] = useState(false);
+  const [repDragOver, setRepDragOver] = useState(false);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const repInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('marks');
   const [confirmClearWorkspace, setConfirmClearWorkspace] = useState(false);
   const [clearingWorkspace, setClearingWorkspace] = useState(false);
@@ -1210,7 +1220,34 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </>
         );
 
-      case 'find':
+      case 'find': {
+        const isPlainTextDrag = (e: React.DragEvent): boolean => {
+          if (draggingId) return false;
+          const types = Array.from(e.dataTransfer.types || []);
+          if (types.includes('Files')) return false;
+          return (
+            types.includes('text/plain') ||
+            types.includes('text/html') ||
+            types.includes('Text')
+          );
+        };
+
+        const extractDroppedText = (e: React.DragEvent): string => {
+          const raw =
+            e.dataTransfer.getData('text/plain') ||
+            e.dataTransfer.getData('Text') ||
+            '';
+          return raw.replace(/\r?\n+/g, ' ');
+        };
+
+        const runFindNext = () => {
+          if (!hasActiveItem || !findQuery) return;
+          const res = onFindNext(findQuery);
+          setFindNotice(
+            res.found ? `${res.index + 1}/${res.total}` : dict.notFoundNotice
+          );
+        };
+
         return (
           <>
             {renderSectionHeader(
@@ -1225,41 +1262,133 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             )}
             {!isCollapsed && (
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5">
+                <div
+                  className="flex items-center gap-1.5"
+                  onDragEnter={(e) => {
+                    if (!isPlainTextDrag(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    try {
+                      e.dataTransfer.dropEffect = 'copy';
+                    } catch {
+                      // ignore
+                    }
+                    setFindDragOver(true);
+                  }}
+                  onDragOver={(e) => {
+                    if (!isPlainTextDrag(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    try {
+                      e.dataTransfer.dropEffect = 'copy';
+                    } catch {
+                      // ignore
+                    }
+                    if (!findDragOver) setFindDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setFindDragOver(false);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!isPlainTextDrag(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setFindDragOver(false);
+                    const text = extractDroppedText(e).trim();
+                    if (!text) return;
+                    onFindQueryChange(text);
+                    setFindNotice(null);
+                    findInputRef.current?.focus();
+                  }}
+                >
                   <span className="w-8 shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                     FIND
                   </span>
                   <input
+                    ref={findInputRef}
                     type="text"
                     value={findQuery}
                     onChange={(e) => {
-                      setFindQuery(e.target.value);
+                      onFindQueryChange(e.target.value);
                       setFindNotice(null);
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        runFindNext();
+                      }
+                    }}
                     placeholder={dict.findPlaceholder}
-                    className="min-w-0 flex-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    className={`min-w-0 flex-1 border bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ${
+                      findDragOver
+                        ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                        : 'border-[var(--border-main)]'
+                    }`}
                   />
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div
+                  className="flex items-center gap-1.5"
+                  onDragEnter={(e) => {
+                    if (!isPlainTextDrag(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    try {
+                      e.dataTransfer.dropEffect = 'copy';
+                    } catch {
+                      // ignore
+                    }
+                    setRepDragOver(true);
+                  }}
+                  onDragOver={(e) => {
+                    if (!isPlainTextDrag(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    try {
+                      e.dataTransfer.dropEffect = 'copy';
+                    } catch {
+                      // ignore
+                    }
+                    if (!repDragOver) setRepDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setRepDragOver(false);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!isPlainTextDrag(e)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRepDragOver(false);
+                    const text = extractDroppedText(e);
+                    if (!text.trim()) return;
+                    setReplaceQuery(text);
+                    repInputRef.current?.focus();
+                  }}
+                >
                   <span className="w-8 shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                     REP
                   </span>
                   <input
+                    ref={repInputRef}
                     type="text"
                     value={replaceQuery}
                     onChange={(e) => setReplaceQuery(e.target.value)}
                     placeholder={dict.replacePlaceholder}
-                    className="min-w-0 flex-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    className={`min-w-0 flex-1 border bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ${
+                      repDragOver
+                        ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                        : 'border-[var(--border-main)]'
+                    }`}
                   />
                 </div>
                 <div className="grid grid-cols-4 gap-1 pt-0.5">
                   <button
                     type="button"
                     disabled={!hasActiveItem || !findQuery}
-                    onClick={() => {
-                      const ok = onFindNext(findQuery);
-                      setFindNotice(ok ? dict.foundNotice : dict.notFoundNotice);
-                    }}
+                    onClick={runFindNext}
                     className="border border-[var(--border-main)] bg-[var(--bg-input)] py-1 font-mono-tabular text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
                     {dict.findNextBtn}
@@ -1291,7 +1420,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setFindQuery('');
+                      onClearFind();
                       setReplaceQuery('');
                       setFindNotice(null);
                     }}
@@ -1304,6 +1433,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             )}
           </>
         );
+      }
 
       case 'typography':
         return (
@@ -1648,8 +1778,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 e.dataTransfer.setData('text/plain', id);
               }}
               onDragOver={(e) => {
+                if (!draggingId) return;
                 e.preventDefault();
-                if (draggingId && draggingId !== id) {
+                if (draggingId !== id) {
                   setDragOverId(id);
                 }
               }}
@@ -1659,6 +1790,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 }
               }}
               onDrop={(e) => {
+                if (!draggingId) return;
                 e.preventDefault();
                 handleDropSection(id);
               }}

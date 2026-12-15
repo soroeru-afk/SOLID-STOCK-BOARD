@@ -383,7 +383,8 @@ export const VisualTextEditor = forwardRef<
           }
           const segEnd = segStart + text.length;
           let cursor = segStart;
-          for (const hr of hitRanges) {
+          for (let hrIdx = 0; hrIdx < hitRanges.length; hrIdx++) {
+            const hr = hitRanges[hrIdx];
             if (hr.end <= cursor) continue;
             if (hr.start >= segEnd) break;
             const overlapStart = Math.max(cursor, hr.start);
@@ -397,6 +398,7 @@ export const VisualTextEditor = forwardRef<
             }
             const hitSpan = document.createElement('span');
             hitSpan.dataset.searchHit = 'true';
+            hitSpan.dataset.hitIndex = String(hrIdx);
             hitSpan.className = hitClass;
             hitSpan.textContent = text.slice(
               overlapStart - segStart,

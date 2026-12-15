@@ -106,11 +106,18 @@ import {
 } from '../lib/localEdgeTts';
 import { findMatchRanges } from '../lib/searchHighlight';
 
+export interface FindNextResult {
+  found: boolean;
+  index: number;
+  total: number;
+}
+
 export interface EditorPaneHandle {
   insertDivider: (divider: string) => void;
   transformText: (mode: 'case' | 'width' | 'kana') => void;
   cleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
-  findNext: (query: string) => boolean;
+  findNext: (query: string) => FindNextResult;
+  resetFindCursor: () => void;
   replaceOne: (findQuery: string, replaceWith: string) => boolean;
   replaceAll: (findQuery: string, replaceWith: string) => number;
   undo: () => void;
@@ -125,6 +132,8 @@ interface EditorPaneProps {
   viewMode: EditorViewMode;
   settings: EditorSettings;
   searchQuery?: string;
+  panelFindQuery?: string;
+  panelFindActive?: boolean;
   ttsVoices: TtsVoiceOption[];
   onCheckLocalEdge?: () => Promise<boolean>;
   activeItemMark: MarkId | null;
@@ -172,6 +181,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       viewMode,
       settings,
       searchQuery = '',
+      panelFindQuery = '',
+      panelFindActive = false,
       ttsVoices,
       onCheckLocalEdge,
       activeItemMark,
@@ -217,6 +228,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       index: number;
     }>({ itemId: null, stack: [], index: -1 });
     const searchCursorRef = useRef<number>(0);
+    const activeBodyRangeRef = useRef<{
+      start: number;
+      end: number;
+      query: string;
+    } | null>(null);
+    const pendingPanelHitIdxRef = useRef<number | null>(null);
 
     const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
     const activeTextRef = useRef<string>('');
@@ -358,6 +375,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             index: 0,
           };
           searchCursorRef.current = 0;
+          activeBodyRangeRef.current = null;
+          pendingPanelHitIdxRef.current = null;
           setMarkMenuOpen(false);
           setConfirmDeleteMediaPath(null);
           setSelectionInfo({
@@ -722,48 +741,139 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         runCleanText(mode);
       },
 
-      findNext(query: string): boolean {
-        if (!item || !query) return false;
-        const body = item.body;
-        const lowerBody = body.toLowerCase();
-        const lowerQuery = query.toLowerCase();
-        let idx = lowerBody.indexOf(lowerQuery, searchCursorRef.current);
-        if (idx === -1) {
-          idx = lowerBody.indexOf(lowerQuery, 0);
+      findNext(query: string): FindNextResult {
+        if (!item || !query) {
+          return { found: false, index: 0, total: 0 };
         }
-        if (idx === -1) return false;
-        searchCursorRef.current = idx + query.length;
-        bodyEditorRef.current?.setSelection(idx, idx + query.length, true);
-        onStatusNotify(`FIND: ${query}`);
-        return true;
+        const trimmed = query.trim();
+        let ranges = findMatchRanges(item.body, query);
+        if (ranges.length === 0 && !trimmed) {
+          const lowerBody = item.body.toLowerCase();
+          const lowerQ = query.toLowerCase();
+          let from = 0;
+          while (from <= lowerBody.length - lowerQ.length) {
+            const foundAt = lowerBody.indexOf(lowerQ, from);
+            if (foundAt === -1) break;
+            ranges.push({ start: foundAt, end: foundAt + lowerQ.length });
+            from = foundAt + lowerQ.length;
+          }
+        }
+        if (ranges.length === 0) {
+          activeBodyRangeRef.current = null;
+          searchCursorRef.current = 0;
+          return { found: false, index: 0, total: 0 };
+        }
+
+        const cur = searchCursorRef.current;
+        let matchIdx = ranges.findIndex((r) => r.start >= cur);
+        if (matchIdx === -1) {
+          matchIdx = 0;
+        }
+        const target = ranges[matchIdx];
+        searchCursorRef.current = target.end;
+        activeBodyRangeRef.current = {
+          start: target.start,
+          end: target.end,
+          query,
+        };
+
+        const currentEffective =
+          panelFindActive && panelFindQuery.trim()
+            ? panelFindQuery.trim()
+            : searchQuery.trim();
+        const sameQueryAlreadyHighlighted =
+          Boolean(trimmed) &&
+          currentEffective.toLowerCase() === trimmed.toLowerCase();
+
+        pendingPanelHitIdxRef.current = matchIdx;
+        hitNavStateRef.current.activeIdx = matchIdx;
+        setActiveHitIdx(matchIdx);
+        if (sameQueryAlreadyHighlighted) {
+          setHitNavNonce((n) => n + 1);
+        }
+
+        onStatusNotify(`FIND: ${query} (${matchIdx + 1}/${ranges.length})`);
+        return { found: true, index: matchIdx, total: ranges.length };
+      },
+
+      resetFindCursor() {
+        searchCursorRef.current = 0;
+        activeBodyRangeRef.current = null;
+        pendingPanelHitIdxRef.current = null;
       },
 
       replaceOne(findQuery: string, replaceWith: string): boolean {
         if (!item || !findQuery) return false;
         const el = bodyEditorRef.current;
         const body = item.body;
+        const trimmed = findQuery.trim();
+        const lowerQuery = (trimmed || findQuery).toLowerCase();
+
+        let replaceStart = -1;
+        let replaceEnd = -1;
+
         const sel = el?.getSelection();
         if (el && sel && sel.start !== sel.end) {
           const selected = body.slice(sel.start, sel.end);
-          if (selected.toLowerCase() === findQuery.toLowerCase()) {
-            const next =
-              body.slice(0, sel.start) + replaceWith + body.slice(sel.end);
-            el.setSelection(
-              sel.start,
-              sel.start + replaceWith.length,
-              true
-            );
-            pushHistoryAndApply(next);
-            onStatusNotify('REPLACED: 1');
-            return true;
+          if (selected.toLowerCase() === lowerQuery) {
+            replaceStart = sel.start;
+            replaceEnd = sel.end;
           }
         }
-        const idx = body.toLowerCase().indexOf(findQuery.toLowerCase());
-        if (idx === -1) return false;
+
+        if (
+          replaceStart === -1 &&
+          activeBodyRangeRef.current &&
+          (activeBodyRangeRef.current.query.trim() ||
+            activeBodyRangeRef.current.query
+          ).toLowerCase() === lowerQuery
+        ) {
+          const { start, end } = activeBodyRangeRef.current;
+          if (body.slice(start, end).toLowerCase() === lowerQuery) {
+            replaceStart = start;
+            replaceEnd = end;
+          }
+        }
+
+        if (replaceStart === -1) {
+          const lowerBody = body.toLowerCase();
+          let idx = lowerBody.indexOf(lowerQuery, searchCursorRef.current);
+          if (idx === -1) {
+            idx = lowerBody.indexOf(lowerQuery, 0);
+          }
+          if (idx === -1) return false;
+          replaceStart = idx;
+          replaceEnd = idx + lowerQuery.length;
+        }
+
         const next =
-          body.slice(0, idx) + replaceWith + body.slice(idx + findQuery.length);
-        el?.setSelection(idx, idx + replaceWith.length, true);
+          body.slice(0, replaceStart) + replaceWith + body.slice(replaceEnd);
+        const afterCursor = replaceStart + replaceWith.length;
+        searchCursorRef.current = afterCursor;
+        activeBodyRangeRef.current = null;
+
         pushHistoryAndApply(next);
+
+        const nextRanges = findMatchRanges(next, findQuery);
+        if (nextRanges.length > 0) {
+          let nextIdx = nextRanges.findIndex((r) => r.start >= afterCursor);
+          if (nextIdx === -1) nextIdx = 0;
+          const nextTarget = nextRanges[nextIdx];
+          searchCursorRef.current = nextTarget.end;
+          activeBodyRangeRef.current = {
+            start: nextTarget.start,
+            end: nextTarget.end,
+            query: findQuery,
+          };
+          pendingPanelHitIdxRef.current = nextIdx;
+          hitNavStateRef.current.activeIdx = nextIdx;
+          setActiveHitIdx(nextIdx);
+          setHitNavNonce((n) => n + 1);
+        } else {
+          searchCursorRef.current = 0;
+          pendingPanelHitIdxRef.current = null;
+        }
+
         onStatusNotify('REPLACED: 1');
         return true;
       },
@@ -776,6 +886,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         const count = matches ? matches.length : 0;
         if (count === 0) return 0;
         const next = item.body.replace(regex, replaceWith);
+        searchCursorRef.current = 0;
+        activeBodyRangeRef.current = null;
+        pendingPanelHitIdxRef.current = null;
         pushHistoryAndApply(next);
         onStatusNotify(`REPLACED: ${count}`);
         return count;
@@ -853,7 +966,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       settings.fontFamily,
     ]);
 
-    const trimmedSearchQuery = searchQuery.trim();
+    const effectiveHighlightQuery =
+      panelFindActive && panelFindQuery.trim() ? panelFindQuery : searchQuery;
+    const trimmedSearchQuery = effectiveHighlightQuery.trim();
     const [activeHitIdx, setActiveHitIdx] = useState(0);
     const [totalDomHits, setTotalDomHits] = useState(0);
     const hitNavStateRef = useRef<{
@@ -888,45 +1003,87 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           return;
         }
 
-        const activeRoot =
-          viewMode === 'edit'
-            ? editWrapperRef.current
-            : previewContentRef.current;
-        const inactiveRoot =
-          viewMode === 'edit'
-            ? previewContentRef.current
-            : editWrapperRef.current;
+        clearActiveMarks(previewContentRef.current);
+        clearActiveMarks(editWrapperRef.current);
 
-        clearActiveMarks(inactiveRoot);
-        clearActiveMarks(activeRoot);
+        const previewHits =
+          viewMode !== 'edit' && previewContentRef.current
+            ? Array.from(
+                previewContentRef.current.querySelectorAll<HTMLElement>(
+                  '[data-search-hit="true"]'
+                )
+              )
+            : [];
+        const editHits =
+          viewMode !== 'preview' && editWrapperRef.current
+            ? Array.from(
+                editWrapperRef.current.querySelectorAll<HTMLElement>(
+                  '[data-search-hit="true"]'
+                )
+              )
+            : [];
 
-        const hits = activeRoot
-          ? Array.from(
-              activeRoot.querySelectorAll<HTMLElement>('[data-search-hit="true"]')
-            )
-          : [];
+        const primaryHits =
+          viewMode === 'edit' ? editHits : previewHits;
 
-        setTotalDomHits(hits.length);
-        if (hits.length === 0) {
+        setTotalDomHits(primaryHits.length);
+        if (primaryHits.length === 0 && editHits.length === 0) {
           setActiveHitIdx(0);
           return;
         }
 
-        const clampedIdx = Math.max(
-          0,
-          Math.min(hits.length - 1, explicitIdx ?? hitNavStateRef.current.activeIdx)
-        );
+        const requestedIdx = explicitIdx ?? hitNavStateRef.current.activeIdx;
+        const primaryCount =
+          primaryHits.length > 0 ? primaryHits.length : editHits.length;
+        const clampedIdx = Math.max(0, Math.min(primaryCount - 1, requestedIdx));
         hitNavStateRef.current.activeIdx = clampedIdx;
         setActiveHitIdx(clampedIdx);
 
-        const targetEl = hits[clampedIdx];
-        targetEl.dataset.activeHit = 'true';
-        if (shouldScroll) {
-          targetEl.scrollIntoView({
-            block: 'center',
-            inline: 'center',
-            behavior: 'smooth',
+        const activateEditHit = (idx: number) => {
+          if (!editWrapperRef.current || editHits.length === 0) return;
+          const byHitIndex = Array.from(
+            editWrapperRef.current.querySelectorAll<HTMLElement>(
+              `[data-search-hit="true"][data-hit-index="${idx}"]`
+            )
+          );
+          const targets =
+            byHitIndex.length > 0
+              ? byHitIndex
+              : [editHits[Math.min(idx, editHits.length - 1)]];
+          targets.forEach((el) => {
+            el.dataset.activeHit = 'true';
           });
+          if (shouldScroll && targets[0]) {
+            targets[0].scrollIntoView({
+              block: 'center',
+              inline: 'center',
+              behavior: 'smooth',
+            });
+          }
+        };
+
+        const activatePreviewHit = (idx: number) => {
+          if (previewHits.length === 0) return;
+          const safeIdx =
+            idx < previewHits.length ? idx : idx % previewHits.length;
+          const targetEl = previewHits[safeIdx];
+          targetEl.dataset.activeHit = 'true';
+          if (shouldScroll) {
+            targetEl.scrollIntoView({
+              block: 'center',
+              inline: 'center',
+              behavior: 'smooth',
+            });
+          }
+        };
+
+        if (viewMode === 'edit') {
+          activateEditHit(clampedIdx);
+        } else if (viewMode === 'preview') {
+          activatePreviewHit(clampedIdx);
+        } else {
+          activatePreviewHit(clampedIdx);
+          activateEditHit(requestedIdx);
         }
       },
       [trimmedSearchQuery, item, viewMode]
@@ -940,23 +1097,29 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         prev.query !== trimmedSearchQuery ||
         prev.viewMode !== viewMode;
       const explicitJump = prev.navNonce !== hitNavNonce;
+      const pendingIdx = pendingPanelHitIdxRef.current;
+      pendingPanelHitIdxRef.current = null;
 
       if (contextChanged) {
+        const nextIdx = pendingIdx ?? 0;
         hitNavStateRef.current = {
           itemId: curItemId,
           query: trimmedSearchQuery,
           viewMode,
-          activeIdx: 0,
+          activeIdx: nextIdx,
           navNonce: hitNavNonce,
         };
       } else if (explicitJump) {
+        if (pendingIdx !== null) {
+          hitNavStateRef.current.activeIdx = pendingIdx;
+        }
         hitNavStateRef.current.navNonce = hitNavNonce;
       }
 
       const raf = requestAnimationFrame(() => {
         syncSearchHits(
           contextChanged || explicitJump,
-          contextChanged ? 0 : hitNavStateRef.current.activeIdx
+          hitNavStateRef.current.activeIdx
         );
       });
       return () => cancelAnimationFrame(raf);
@@ -981,7 +1144,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     if (!item) {
       return (
         <main
-          className="relative flex flex-1 min-w-0 flex-col bg-[var(--bg-app)]"
+          className="relative flex flex-1 min-w-[630px] flex-col overflow-hidden bg-[var(--bg-app)]"
           onDragEnter={(e) => {
             if (!hasFileTransfer(e)) return;
             e.preventDefault();
@@ -1390,7 +1553,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     return (
       <main
-        className="relative flex flex-1 min-w-0 flex-col bg-[var(--bg-app)]"
+        className="relative flex flex-1 min-w-[630px] flex-col overflow-hidden bg-[var(--bg-app)]"
         onDragEnter={(e) => {
           if (!hasFileTransfer(e)) return;
           e.preventDefault();
@@ -2018,7 +2181,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                     inkOpacity={settings.inkOpacity ?? 100}
                     fontClass={editorFontClass}
                     isWhiteboard={isWhiteboard}
-                    highlightQuery={searchQuery}
+                    highlightQuery={effectiveHighlightQuery}
                     writingDirection={writingDirection}
                     placeholder={dict.editorPlaceholder}
                     jumpToStartTitle={dict.jumpToStartTitle}
@@ -2104,7 +2267,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                         fontFamily={settings.fontFamily}
                         writingDirection={writingDirection}
                         visualMarks={visualMarks}
-                        highlightQuery={searchQuery}
+                        highlightQuery={effectiveHighlightQuery}
                         dict={dict}
                         resolveMediaUrl={resolveMediaUrl}
                         onToggleChecklistLine={handleToggleChecklistLine}
