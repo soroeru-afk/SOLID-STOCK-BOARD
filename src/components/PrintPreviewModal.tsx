@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
+  Eye,
+  FileCode2,
   FileText,
   Maximize2,
   Printer,
@@ -10,7 +12,17 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { SupportedExtension, VisualTextMark } from '../types/workspace';
 import { kvGet, kvSet, STORAGE_KEYS } from '../lib/kvStore';
+import {
+  buildRichPrintBlocks,
+  extractMediaPathsFromContent,
+  MediaSize,
+  paginateRichBlocksToColumns,
+  RICH_CONTENT_CSS,
+} from '../lib/printRichRenderer';
+
+export type PrintContentMode = 'rich' | 'raw';
 
 export interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -19,6 +31,10 @@ export interface PrintPreviewModalProps {
   documentTitle: string;
   defaultFontFamily: string;
   setStatusText?: (msg: string) => void;
+  extension?: SupportedExtension;
+  visualMarks?: VisualTextMark[];
+  initialContentMode?: PrintContentMode;
+  mediaUrlMap?: Record<string, string>;
 }
 
 export type PrintOrientation = 'portrait' | 'landscape';
@@ -94,13 +110,21 @@ function resolveInitialFontFamily(defaultFontFamily: string): string {
   if (lower.includes('mincho') || lower.includes('serif')) {
     return PRINT_FONT_OPTIONS[2].value;
   }
-  if (lower.includes('consolas') || lower.includes('ibm plex mono') || lower === 'mono') {
+  if (
+    lower.includes('consolas') ||
+    lower.includes('ibm plex mono') ||
+    lower === 'mono'
+  ) {
     return PRINT_FONT_OPTIONS[4].value;
   }
   if (lower.includes('ms gothic')) {
     return PRINT_FONT_OPTIONS[3].value;
   }
-  if (lower.includes('yu gothic') || lower.includes('gothic') || lower === 'sans') {
+  if (
+    lower.includes('yu gothic') ||
+    lower.includes('gothic') ||
+    lower === 'sans'
+  ) {
     return PRINT_FONT_OPTIONS[1].value;
   }
   return PRINT_FONT_OPTIONS[0].value;
@@ -122,7 +146,9 @@ function sanitizeLoadedSettings(
     obj.orientation === 'landscape' ? 'landscape' : 'portrait';
   const columns: 1 | 2 = obj.columns === 2 ? 2 : 1;
   const fontWeight: PrintFontWeight =
-    obj.fontWeight === '500' || obj.fontWeight === '700' ? obj.fontWeight : '400';
+    obj.fontWeight === '500' || obj.fontWeight === '700'
+      ? obj.fontWeight
+      : '400';
 
   return {
     orientation,
@@ -370,9 +396,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   documentTitle,
   defaultFontFamily,
   setStatusText,
+  extension = 'md',
+  visualMarks = [],
+  initialContentMode = 'rich',
+  mediaUrlMap = {},
 }) => {
   const [settings, setSettings] = useState<PrintSettings>(() =>
     loadPrintSettings(defaultFontFamily)
+  );
+  const [contentMode, setContentMode] = useState<PrintContentMode>(
+    initialContentMode
   );
   const [headerTitle, setHeaderTitle] = useState<string>(
     () => documentTitle || 'SOLID STOCK DOCUMENT'
@@ -382,16 +415,68 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [fitNotice, setFitNotice] = useState<string | null>(null);
   const [pages, setPages] = useState<string[][]>([['']]);
   const [exceededLimit, setExceededLimit] = useState<boolean>(false);
+  const [mediaSizeMap, setMediaSizeMap] = useState<Record<string, MediaSize>>(
+    {}
+  );
 
   const previewStageRef = useRef<HTMLDivElement | null>(null);
 
-  // Sync default document title when modal opens or active note changes
+  // Sync default title and initial content mode when modal opens
   useEffect(() => {
     if (isOpen) {
       setHeaderTitle(documentTitle || 'SOLID STOCK DOCUMENT');
+      setContentMode(initialContentMode);
       setFitNotice(null);
     }
-  }, [isOpen, documentTitle]);
+  }, [isOpen, documentTitle, initialContentMode]);
+
+  // Preload natural image dimensions so rich pagination reserves exact image heights
+  useEffect(() => {
+    if (!isOpen || contentMode !== 'rich') return;
+    const rawPaths = extractMediaPathsFromContent(text);
+    const urlsToMeasure = new Set<string>();
+
+    for (const p of rawPaths) {
+      const normalized = p.replace(/^\.\//, '');
+      const resolved =
+        mediaUrlMap[p] ||
+        mediaUrlMap[normalized] ||
+        (p.startsWith('http://') || p.startsWith('https://') || p.startsWith('data:')
+          ? p
+          : '');
+      if (resolved && !mediaSizeMap[resolved]) {
+        urlsToMeasure.add(resolved);
+      }
+    }
+
+    if (urlsToMeasure.size === 0) return;
+
+    let cancelled = false;
+    urlsToMeasure.forEach((url) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => {
+        if (cancelled || !img.naturalWidth || !img.naturalHeight) return;
+        setMediaSizeMap((prev) => {
+          if (
+            prev[url]?.width === img.naturalWidth &&
+            prev[url]?.height === img.naturalHeight
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [url]: { width: img.naturalWidth, height: img.naturalHeight },
+          };
+        });
+      };
+      img.src = url;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, contentMode, text, mediaUrlMap, mediaSizeMap]);
 
   // Persist print settings on every change
   const updateSettings = useCallback((patch: Partial<PrintSettings>) => {
@@ -450,19 +535,68 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return () => ro.disconnect();
   }, [isOpen, baseGeometry.sheetWidthPx, baseGeometry.sheetHeightPx]);
 
+  // Helper to paginate current content under given geometry & typography
+  const runPagination = useCallback(
+    (params: {
+      includeFooter: boolean;
+      fontSizePt: number;
+      lineHeight: number;
+      maxColumns: number;
+    }): PaginationResult => {
+      const geom = getColumnGeometryPx(settings, params.includeFooter);
+
+      if (contentMode === 'raw') {
+        return paginateTextToColumns(text, {
+          colWidthPx: geom.colWidthPx,
+          colHeightPx: geom.colHeightPx,
+          fontFamily: settings.fontFamily,
+          fontSizePt: params.fontSizePt,
+          lineHeight: params.lineHeight,
+          fontWeight: settings.fontWeight,
+          maxColumns: params.maxColumns,
+        });
+      }
+
+      const maxMediaHeightPx = Math.max(64, geom.colHeightPx - 44);
+      const { blocks } = buildRichPrintBlocks({
+        content: text,
+        extension,
+        visualMarks,
+        mediaUrlMap,
+        mediaSizeMap,
+        maxMediaHeightPx,
+      });
+
+      return paginateRichBlocksToColumns(blocks, {
+        colWidthPx: geom.colWidthPx,
+        colHeightPx: geom.colHeightPx,
+        fontFamily: settings.fontFamily,
+        fontSizePt: params.fontSizePt,
+        lineHeight: params.lineHeight,
+        fontWeight: settings.fontWeight,
+        maxColumns: params.maxColumns,
+      });
+    },
+    [
+      contentMode,
+      extension,
+      mediaSizeMap,
+      mediaUrlMap,
+      settings,
+      text,
+      visualMarks,
+    ]
+  );
+
   // Two-pass pagination: pass 1 without footer, pass 2 with footer if multi-page & footer enabled
   useLayoutEffect(() => {
     if (!isOpen) return;
 
     const maxCols = MAX_PRINT_PAGES * settings.columns;
-    const geom1 = getColumnGeometryPx(settings, false);
-    const res1 = paginateTextToColumns(text, {
-      colWidthPx: geom1.colWidthPx,
-      colHeightPx: geom1.colHeightPx,
-      fontFamily: settings.fontFamily,
+    const res1 = runPagination({
+      includeFooter: false,
       fontSizePt: settings.fontSizePt,
       lineHeight: settings.lineHeight,
-      fontWeight: settings.fontWeight,
       maxColumns: maxCols,
     });
 
@@ -472,14 +606,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     );
 
     if (pageCount1 > 1 && settings.showPageNumbers) {
-      const geom2 = getColumnGeometryPx(settings, true);
-      const res2 = paginateTextToColumns(text, {
-        colWidthPx: geom2.colWidthPx,
-        colHeightPx: geom2.colHeightPx,
-        fontFamily: settings.fontFamily,
+      const res2 = runPagination({
+        includeFooter: true,
         fontSizePt: settings.fontSizePt,
         lineHeight: settings.lineHeight,
-        fontWeight: settings.fontWeight,
         maxColumns: maxCols,
       });
       setPages(groupColumnsIntoPages(res2.chunks, settings.columns));
@@ -488,21 +618,17 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       setPages(groupColumnsIntoPages(res1.chunks, settings.columns));
       setExceededLimit(res1.exceededLimit);
     }
-  }, [isOpen, text, settings]);
+  }, [isOpen, settings, runPagination]);
 
   const handleAutoFitPages = (targetPages: number) => {
     const maxCols = targetPages * settings.columns;
     const includeFooter = targetPages > 1 && settings.showPageNumbers;
-    const geom = getColumnGeometryPx(settings, includeFooter);
 
     const testFit = (pt: number, lh: number) => {
-      const res = paginateTextToColumns(text, {
-        colWidthPx: geom.colWidthPx,
-        colHeightPx: geom.colHeightPx,
-        fontFamily: settings.fontFamily,
+      const res = runPagination({
+        includeFooter,
         fontSizePt: pt,
         lineHeight: lh,
-        fontWeight: settings.fontWeight,
         maxColumns: maxCols,
       });
       const fits = !res.exceededLimit && res.chunks.length <= maxCols;
@@ -597,13 +723,21 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   };
 
   const handlePrint = () => {
-    const resolvedTitle = headerTitle.trim() || documentTitle || 'SOLID STOCK DOCUMENT';
+    const resolvedTitle =
+      headerTitle.trim() || documentTitle || 'SOLID STOCK DOCUMENT';
     const dateStr = formatDateToday();
     const charCount = text.length.toLocaleString();
     const totalPages = pages.length;
     const sheetWidthMm = settings.orientation === 'portrait' ? 210 : 297;
     const sheetHeightMm = settings.orientation === 'portrait' ? 297 : 210;
     const showFooter = totalPages > 1 && settings.showPageNumbers;
+
+    const renderColHtml = (colContent: string) => {
+      if (contentMode === 'rich') {
+        return `<div class="print-sheet-col-rich print-rich-root">${colContent}</div>`;
+      }
+      return `<div class="print-sheet-col-text">${escapeHtml(colContent)}</div>`;
+    };
 
     const sheetsHtml = pages
       .map((cols, pageIdx) => {
@@ -623,12 +757,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         const bodyHtml =
           settings.columns === 2
             ? `<div class="print-sheet-cols-2">
-                 <div class="print-sheet-col-text">${escapeHtml(cols[0] ?? '')}</div>
+                 ${renderColHtml(cols[0] ?? '')}
                  <div class="print-sheet-col-gap"></div>
-                 <div class="print-sheet-col-text">${escapeHtml(cols[1] ?? '')}</div>
+                 ${renderColHtml(cols[1] ?? '')}
                </div>`
             : `<div class="print-sheet-cols-1">
-                 <div class="print-sheet-col-text">${escapeHtml(cols[0] ?? '')}</div>
+                 ${renderColHtml(cols[0] ?? '')}
                </div>`;
 
         const footerHtml = showFooter
@@ -760,6 +894,15 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     margin: 0;
     padding: 0;
   }
+  .print-sheet-col-rich {
+    font-family: ${settings.fontFamily};
+    font-size: ${settings.fontSizePt}pt;
+    line-height: ${settings.lineHeight};
+    font-weight: ${settings.fontWeight};
+    color: #111111;
+    margin: 0;
+    padding: 0;
+  }
   .print-sheet-footer {
     display: flex;
     align-items: flex-end;
@@ -769,6 +912,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     color: #555555;
     flex-shrink: 0;
   }
+  ${contentMode === 'rich' ? RICH_CONTENT_CSS : ''}
 </style>
 </head>
 <body>${sheetsHtml}</body>
@@ -802,9 +946,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     doc.write(printHtml);
     doc.close();
 
-    setStatusText?.(`PRINT DIALOG (${totalPages}P)`);
+    setStatusText?.(
+      `PRINT DIALOG (${totalPages}P / ${
+        contentMode === 'rich' ? 'PREVIEW' : 'RAW'
+      })`
+    );
 
-    window.setTimeout(() => {
+    const triggerPrint = () => {
       const win = iframe.contentWindow;
       if (!win) {
         cleanup();
@@ -814,17 +962,44 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       win.focus();
       win.print();
       window.setTimeout(cleanup, 60000);
-    }, 120);
+    };
+
+    const imgs = Array.from(doc.querySelectorAll('img')).filter(
+      (img) => !img.complete
+    );
+    if (imgs.length === 0) {
+      window.setTimeout(triggerPrint, 120);
+    } else {
+      let printed = false;
+      const done = () => {
+        if (printed) return;
+        printed = true;
+        window.setTimeout(triggerPrint, 80);
+      };
+      Promise.all(
+        imgs.map(
+          (img) =>
+            new Promise<void>((res) => {
+              img.addEventListener('load', () => res(), { once: true });
+              img.addEventListener('error', () => res(), { once: true });
+            })
+        )
+      ).then(done);
+      window.setTimeout(done, 2000);
+    }
   };
 
   if (!isOpen) return null;
 
   const effectiveScale = zoomMode === 'auto' ? autoScale : zoomMode;
   const zoomPercent = Math.round(effectiveScale * 100);
+  const modeLabel =
+    contentMode === 'rich' ? 'プレビュー書式' : '生テキスト (RAW)';
   const specText = `A4 ${
     settings.orientation === 'portrait' ? '縦 210×297mm' : '横 297×210mm'
-  } / ${settings.columns}段組 / MONOCHROME`;
-  const resolvedTitle = headerTitle.trim() || documentTitle || 'SOLID STOCK DOCUMENT';
+  } / ${settings.columns}段組 / ${modeLabel} / MONOCHROME`;
+  const resolvedTitle =
+    headerTitle.trim() || documentTitle || 'SOLID STOCK DOCUMENT';
   const dateStr = formatDateToday();
   const charCountStr = text.length.toLocaleString();
   const totalPages = pages.length;
@@ -837,6 +1012,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       className="print-modal-backdrop"
       onClick={onClose}
     >
+      {contentMode === 'rich' && <style>{RICH_CONTENT_CSS}</style>}
+
       <div
         className="print-modal-window"
         onClick={(e) => e.stopPropagation()}
@@ -915,6 +1092,43 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           {/* Left Controls Pane */}
           <aside className="print-controls-pane">
             <div className="print-controls-scroll">
+              {/* 00 PRINT SOURCE MODE */}
+              <section className="print-section">
+                <div className="print-section-head">
+                  <span className="print-section-title">
+                    00 PRINT SOURCE (印刷内容)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContentMode('rich');
+                      setFitNotice(null);
+                    }}
+                    className={`print-btn ${
+                      contentMode === 'rich' ? 'is-active' : ''
+                    }`}
+                  >
+                    <Eye className="h-3 w-3 shrink-0" />
+                    <span>プレビュー表示</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContentMode('raw');
+                      setFitNotice(null);
+                    }}
+                    className={`print-btn ${
+                      contentMode === 'raw' ? 'is-active' : ''
+                    }`}
+                  >
+                    <FileCode2 className="h-3 w-3 shrink-0" />
+                    <span>生テキスト</span>
+                  </button>
+                </div>
+              </section>
+
               {/* 01 AUTO FIT */}
               <section className="print-section">
                 <div className="print-section-head">
@@ -1242,6 +1456,36 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     : `${dateStr} / PAGE ${pageIdx + 1} / ${totalPages}`;
                 const showFooter = totalPages > 1 && settings.showPageNumbers;
 
+                const renderPreviewColumn = (colContent: string) => {
+                  if (contentMode === 'rich') {
+                    return (
+                      <div
+                        className="print-rich-root"
+                        style={{
+                          fontFamily: settings.fontFamily,
+                          fontSize: `${settings.fontSizePt}pt`,
+                          lineHeight: settings.lineHeight,
+                          fontWeight: settings.fontWeight,
+                        }}
+                        dangerouslySetInnerHTML={{ __html: colContent }}
+                      />
+                    );
+                  }
+                  return (
+                    <div
+                      className="print-a4-col-text"
+                      style={{
+                        fontFamily: settings.fontFamily,
+                        fontSize: `${settings.fontSizePt}pt`,
+                        lineHeight: settings.lineHeight,
+                        fontWeight: settings.fontWeight,
+                      }}
+                    >
+                      {colContent}
+                    </div>
+                  );
+                };
+
                 return (
                   <div key={pageIdx} className="print-page-wrapper">
                     <div className="print-page-label">
@@ -1294,43 +1538,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                             >
                               {settings.columns === 2 ? (
                                 <div className="print-a4-columns-2">
-                                  <div
-                                    className="print-a4-col-text"
-                                    style={{
-                                      fontFamily: settings.fontFamily,
-                                      fontSize: `${settings.fontSizePt}pt`,
-                                      lineHeight: settings.lineHeight,
-                                      fontWeight: settings.fontWeight,
-                                    }}
-                                  >
-                                    {cols[0] ?? ''}
-                                  </div>
+                                  {renderPreviewColumn(cols[0] ?? '')}
                                   <div className="print-a4-column-gap" />
-                                  <div
-                                    className="print-a4-col-text"
-                                    style={{
-                                      fontFamily: settings.fontFamily,
-                                      fontSize: `${settings.fontSizePt}pt`,
-                                      lineHeight: settings.lineHeight,
-                                      fontWeight: settings.fontWeight,
-                                    }}
-                                  >
-                                    {cols[1] ?? ''}
-                                  </div>
+                                  {renderPreviewColumn(cols[1] ?? '')}
                                 </div>
                               ) : (
                                 <div className="print-a4-columns-1">
-                                  <div
-                                    className="print-a4-col-text"
-                                    style={{
-                                      fontFamily: settings.fontFamily,
-                                      fontSize: `${settings.fontSizePt}pt`,
-                                      lineHeight: settings.lineHeight,
-                                      fontWeight: settings.fontWeight,
-                                    }}
-                                  >
-                                    {cols[0] ?? ''}
-                                  </div>
+                                  {renderPreviewColumn(cols[0] ?? '')}
                                 </div>
                               )}
                             </div>

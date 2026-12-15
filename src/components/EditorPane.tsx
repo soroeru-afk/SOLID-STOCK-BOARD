@@ -58,6 +58,7 @@ import {
   PRINT_FONT_OPTIONS,
   PrintPreviewModal,
 } from './PrintPreviewModal';
+import { extractMediaPathsFromContent } from '../lib/printRichRenderer';
 import {
   clearVisualMarkRange,
   shiftVisualMarksForEdit,
@@ -260,6 +261,54 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       caption: string;
     } | null>(null);
     const [printModalOpen, setPrintModalOpen] = useState(false);
+    const [printMediaMap, setPrintMediaMap] = useState<Record<string, string>>(
+      {}
+    );
+
+    useEffect(() => {
+      if (!printModalOpen || !item) return;
+      let cancelled = false;
+      const baseMap: Record<string, string> = {};
+      for (const m of categoryMedia) {
+        baseMap[m.relativePath] = m.objectUrl;
+        baseMap[`./${m.relativePath}`] = m.objectUrl;
+      }
+      setPrintMediaMap(baseMap);
+
+      const refs = extractMediaPathsFromContent(item.body).filter((p) => {
+        const clean = p.replace(/^\.\//, '');
+        return (
+          (p.startsWith('assets/') || p.startsWith('./assets/')) &&
+          !baseMap[p] &&
+          !baseMap[clean]
+        );
+      });
+
+      if (refs.length > 0) {
+        Promise.all(
+          refs.map(async (refPath) => {
+            const url = await resolveMediaUrl(item.categoryName, refPath);
+            return { refPath, url };
+          })
+        ).then((resolved) => {
+          if (cancelled) return;
+          setPrintMediaMap((prev) => {
+            const next = { ...prev };
+            for (const { refPath, url } of resolved) {
+              if (url) {
+                next[refPath] = url;
+                next[refPath.replace(/^\.\//, '')] = url;
+              }
+            }
+            return next;
+          });
+        });
+      }
+
+      return () => {
+        cancelled = true;
+      };
+    }, [printModalOpen, item, categoryMedia, resolveMediaUrl]);
 
     useEffect(() => {
       if (!markMenuOpen) return;
@@ -2093,6 +2142,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
               : PRINT_FONT_OPTIONS[0].value
           }
           setStatusText={onStatusNotify}
+          extension={item.extension}
+          visualMarks={visualMarks}
+          initialContentMode={viewMode === 'edit' ? 'raw' : 'rich'}
+          mediaUrlMap={printMediaMap}
         />
       </main>
     );
