@@ -2518,7 +2518,7 @@ export default function App({ initialWorkspace }: AppProps) {
           </div>
 
           {backend?.mode === 'fsa' ? (
-            <div className="flex h-7 shrink-0 items-center border border-[#10B981]/75 bg-[var(--bg-surface)]">
+            <div className="flex h-7 shrink-0 items-center border border-[var(--btn-primary-bg)] bg-[var(--bg-surface)]">
               <button
                 type="button"
                 onClick={handleOpenLocalFolder}
@@ -2527,9 +2527,6 @@ export default function App({ initialWorkspace }: AppProps) {
               >
                 <ConnectedPlugIcon className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
                 <span>{dict.folderConnected}</span>
-                <span className="hidden 2xl:inline max-w-[100px] truncate border-l border-[var(--border-main)] pl-1.5 font-mono-tabular text-[10px] font-normal text-[var(--text-secondary)]">
-                  {backend.rootName}
-                </span>
               </button>
               <button
                 type="button"
