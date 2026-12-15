@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FolderOpen,
   GripVertical,
   MessageSquare,
   Play,
@@ -12,15 +13,24 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  Unplug,
   Upload,
   Volume2,
 } from 'lucide-react';
-import { EditorFontFamily, EditorSettings, MarkId } from '../types/workspace';
+import {
+  AppTheme,
+  EditorFontFamily,
+  EditorSettings,
+  MarkId,
+} from '../types/workspace';
 import { TEXT_DIVIDERS } from '../lib/textTools';
 import { UiDictionary } from '../lib/i18n';
 import { kvGet, kvSet, STORAGE_KEYS } from '../lib/kvStore';
+import { ConnectedPlugIcon } from './ConnectedPlugIcon';
 import {
+  DEFAULT_MONO_COLOR_BY_THEME,
   getMarkLabel,
+  getThemeMonoMarkColor,
   MARK_DEFINITIONS,
   MarkIcon,
   resolveMarkStyle,
@@ -133,6 +143,10 @@ interface ControlPanelProps {
   onExportBackup: () => void;
   onImportBackup: () => void;
   onClearWorkspace: () => Promise<void> | void;
+  workspaceMode: 'fsa' | 'virtual' | null;
+  workspaceRootName: string;
+  onOpenFolder: () => void;
+  onDisconnectFolder: () => Promise<void> | void;
   ttsVoices: TtsVoiceOption[];
   localEdgeStatus: 'unknown' | 'checking' | 'connected' | 'disconnected';
   onCheckLocalEdge: () => Promise<boolean>;
@@ -162,6 +176,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onExportBackup,
   onImportBackup,
   onClearWorkspace,
+  workspaceMode,
+  workspaceRootName,
+  onOpenFolder,
+  onDisconnectFolder,
   ttsVoices,
   localEdgeStatus,
   onCheckLocalEdge,
@@ -300,12 +318,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     const allMono = MARK_DEFINITIONS.every((m) =>
       Boolean(settings.markMono?.[m.id])
     );
-    const monoColor = settings.monoMarkColor?.trim() || '';
-    const monoPickerColor =
-      monoColor || (settings.theme === 'black' ? '#ECEFF4' : '#141414');
-    const anyCustomized =
-      Boolean(monoColor) ||
-      MARK_DEFINITIONS.some((m) => resolveMarkStyle(m.id, settings).isCustomized);
+    const themeOrder: AppTheme[] = ['black', 'gray', 'mono'];
+    const anyCustomized = MARK_DEFINITIONS.some(
+      (m) => resolveMarkStyle(m.id, settings).isCustomized
+    );
 
     const toggleAllMono = () => {
       const nextMono: Partial<Record<MarkId, boolean>> = {};
@@ -317,7 +333,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     };
 
     const resetAllMarks = () => {
-      onUpdateSettings({ markColors: {}, markMono: {}, monoMarkColor: '' });
+      onUpdateSettings({
+        markColors: {},
+        markMono: {},
+      });
     };
 
     return (
@@ -327,31 +346,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             {dict.markColorSubheading}
           </span>
           <div className="flex items-center gap-1">
-            <label
-              title={dict.markMonoColorTitle}
-              className="relative h-[22px] w-[22px] shrink-0 cursor-pointer border border-[var(--border-strong)] bg-[var(--bg-input)] p-0.5"
-            >
-              <span
-                className="block h-full w-full"
-                style={{ backgroundColor: monoPickerColor }}
-              />
-              <input
-                type="color"
-                aria-label={dict.markMonoColorTitle}
-                value={monoPickerColor}
-                onChange={(e) => {
-                  const nextMono: Partial<Record<MarkId, boolean>> = {};
-                  for (const m of MARK_DEFINITIONS) {
-                    nextMono[m.id] = true;
-                  }
-                  onUpdateSettings({
-                    monoMarkColor: e.target.value,
-                    markMono: nextMono,
-                  });
-                }}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-              />
-            </label>
             <button
               type="button"
               onClick={toggleAllMono}
@@ -372,6 +366,93 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <RotateCcw className="h-2.5 w-2.5" />
               <span>{dict.markResetColors}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Per-theme monochrome mark colors (BLACK / GRAY / MONO) */}
+        <div className="space-y-1 border border-[var(--border-main)] bg-[var(--bg-input)] p-1.5">
+          <div className="text-[10px] font-medium text-[var(--text-muted)]">
+            {dict.markMonoByThemeLabel}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {themeOrder.map((themeKey) => {
+              const customThemeMono = getThemeMonoMarkColor(settings, themeKey);
+              const pickerVal =
+                customThemeMono || DEFAULT_MONO_COLOR_BY_THEME[themeKey];
+              const isActiveTheme = settings.theme === themeKey;
+              const isCustomThemeMono = Boolean(customThemeMono);
+
+              return (
+                <div
+                  key={themeKey}
+                  className={`flex items-center justify-between gap-1 border px-1.5 py-1 ${
+                    isActiveTheme
+                      ? 'border-[var(--accent)] bg-[var(--bg-elevated)]'
+                      : 'border-[var(--border-main)] bg-[var(--bg-surface)]'
+                  }`}
+                >
+                  <span
+                    className={`truncate font-mono-tabular text-[9px] font-semibold ${
+                      isActiveTheme
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {themeKey.toUpperCase()}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <label
+                      title={`${themeKey.toUpperCase()} - ${dict.markMonoThemePickTitle}`}
+                      className="relative h-4 w-4 shrink-0 cursor-pointer border border-[var(--border-strong)] p-0.5"
+                    >
+                      <span
+                        className="block h-full w-full"
+                        style={{ backgroundColor: pickerVal }}
+                      />
+                      <input
+                        type="color"
+                        aria-label={`${themeKey.toUpperCase()} ${dict.markMonoThemePickTitle}`}
+                        value={pickerVal}
+                        onChange={(e) => {
+                          const nextMono: Partial<Record<MarkId, boolean>> = {};
+                          for (const m of MARK_DEFINITIONS) {
+                            nextMono[m.id] = true;
+                          }
+                          onUpdateSettings({
+                            monoMarkColorsByTheme: {
+                              ...(settings.monoMarkColorsByTheme ?? {}),
+                              [themeKey]: e.target.value,
+                            },
+                            monoMarkColor: '',
+                            markMono: nextMono,
+                          });
+                        }}
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      />
+                    </label>
+                    {isCustomThemeMono && (
+                      <button
+                        type="button"
+                        title={`${themeKey.toUpperCase()} - ${dict.markMonoThemeResetTitle}`}
+                        onClick={() => {
+                          const nextByTheme = {
+                            ...(settings.monoMarkColorsByTheme ?? {}),
+                          };
+                          delete nextByTheme[themeKey];
+                          onUpdateSettings({
+                            monoMarkColorsByTheme: nextByTheme,
+                            monoMarkColor: '',
+                          });
+                        }}
+                        className="flex h-4 w-3.5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -842,7 +923,48 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   const renderSettingsBackupTab = () => (
     <div className="space-y-3">
-      <div className="space-y-2">
+      {/* Workspace Storage / Folder Link Status */}
+      <div className="space-y-2 border border-[var(--border-main)] bg-[var(--bg-input)] p-2">
+        <div className="text-[10px] font-semibold tracking-wider text-[var(--text-secondary)]">
+          {dict.workspaceModeSubheading}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {workspaceMode === 'fsa' ? (
+            <ConnectedPlugIcon className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+          ) : (
+            <span className="inline-block h-2 w-2 shrink-0 bg-[var(--text-muted)]" />
+          )}
+          <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+            {workspaceMode === 'fsa'
+              ? `${dict.workspaceModeFsaPrefix}: ${workspaceRootName}`
+              : dict.workspaceModeVirtual}
+          </span>
+        </div>
+        {workspaceMode === 'fsa' ? (
+          <button
+            type="button"
+            onClick={() => void onDisconnectFolder()}
+            className="flex w-full items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] transition-colors whitespace-nowrap"
+          >
+            <Unplug className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+            <span>{dict.workspaceDisconnectAction}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenFolder}
+            className="flex w-full items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] transition-colors whitespace-nowrap"
+          >
+            <FolderOpen className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+            <span>{dict.openFolder}</span>
+          </button>
+        )}
+        <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+          {dict.workspaceModeHint}
+        </p>
+      </div>
+
+      <div className="space-y-2 border-t border-[var(--border-main)] pt-2.5">
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"

@@ -67,10 +67,12 @@ interface CategoryPaneProps {
   sortOption: SortOption;
   settings: Pick<
     EditorSettings,
+    | 'theme'
     | 'lang'
     | 'markColors'
     | 'markMono'
     | 'monoMarkColor'
+    | 'monoMarkColorsByTheme'
     | 'categoryFontSize'
     | 'itemTitleFontSize'
   >;

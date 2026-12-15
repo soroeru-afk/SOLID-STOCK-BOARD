@@ -13,7 +13,7 @@ import {
   Star,
   Zap,
 } from 'lucide-react';
-import { AppLanguage, EditorSettings, MarkId } from '../types/workspace';
+import { AppLanguage, AppTheme, EditorSettings, MarkId } from '../types/workspace';
 
 export interface MarkDefinition {
   id: MarkId;
@@ -52,15 +52,44 @@ export function getMarkLabel(id: MarkId, lang: AppLanguage): string {
   return lang === 'en' ? def.labelEn : def.labelJa;
 }
 
+export const DEFAULT_MONO_COLOR_BY_THEME: Record<AppTheme, string> = {
+  black: '#ECEFF4',
+  gray: '#141414',
+  mono: '#111111',
+};
+
+export function getThemeMonoMarkColor(
+  settings: Pick<
+    EditorSettings,
+    'theme' | 'monoMarkColorsByTheme' | 'monoMarkColor'
+  >,
+  targetTheme?: AppTheme
+): string {
+  const theme = targetTheme ?? settings.theme ?? 'black';
+  const byTheme = settings.monoMarkColorsByTheme?.[theme]?.trim();
+  if (byTheme) return byTheme;
+  if (
+    !settings.monoMarkColorsByTheme &&
+    !targetTheme &&
+    settings.monoMarkColor?.trim()
+  ) {
+    return settings.monoMarkColor.trim();
+  }
+  return '';
+}
+
 export function resolveMarkStyle(
   id: MarkId,
-  settings: Pick<EditorSettings, 'markColors' | 'markMono' | 'monoMarkColor'>
+  settings: Pick<
+    EditorSettings,
+    'theme' | 'markColors' | 'markMono' | 'monoMarkColor' | 'monoMarkColorsByTheme'
+  >
 ): { color: string; isMono: boolean; isCustomized: boolean } {
   const def = getMarkDef(id);
   const defaultColor = def?.defaultColor ?? '#64748B';
   const isMono = Boolean(settings.markMono?.[id]);
   const customColor = settings.markColors?.[id];
-  const monoColor = settings.monoMarkColor?.trim() || '';
+  const monoColor = getThemeMonoMarkColor(settings);
   const activeColor = customColor || defaultColor;
   const isCustomized = isMono || Boolean(customColor && customColor !== defaultColor);
   return {

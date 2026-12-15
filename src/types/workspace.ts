@@ -54,6 +54,7 @@ export interface EditorSettings {
   markColors?: Partial<Record<MarkId, string>>;
   markMono?: Partial<Record<MarkId, boolean>>;
   monoMarkColor?: string;
+  monoMarkColorsByTheme?: Partial<Record<AppTheme, string>>;
   speechVoice?: string;
   voiceRates?: Record<string, number>;
   voicePitches?: Record<string, number>;

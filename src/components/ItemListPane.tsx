@@ -52,7 +52,13 @@ interface ItemListPaneProps {
   onImportTextFiles: (files: File[]) => Promise<void>;
   settings: Pick<
     EditorSettings,
-    'lang' | 'markColors' | 'markMono' | 'monoMarkColor' | 'itemTitleFontSize'
+    | 'theme'
+    | 'lang'
+    | 'markColors'
+    | 'markMono'
+    | 'monoMarkColor'
+    | 'monoMarkColorsByTheme'
+    | 'itemTitleFontSize'
   >;
   getItemMark: (item: WorkspaceItem) => MarkId | null;
   onSetItemMark: (item: WorkspaceItem, markId: MarkId | null) => void;

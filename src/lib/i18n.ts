@@ -11,6 +11,18 @@ export interface UiDictionary {
   themeCycleTitle: string;
   themeMenuOpenAria: string;
   openFolder: string;
+  folderConnected: string;
+  folderSwitchTitle: string;
+  folderDisconnectBtn: string;
+  folderDisconnectTitle: string;
+  folderReconnectMsgPrefix: string;
+  folderReconnectMsgSuffix: string;
+  folderReconnectBtn: string;
+  workspaceModeSubheading: string;
+  workspaceModeVirtual: string;
+  workspaceModeFsaPrefix: string;
+  workspaceDisconnectAction: string;
+  workspaceModeHint: string;
   newItem: string;
   fullscreenEnter: string;
   fullscreenExit: string;
@@ -139,6 +151,9 @@ export interface UiDictionary {
   bottomPrint: string;
   bottomOpen: string;
   bottomOverwrite: string;
+  overwrittenBtn: string;
+  overwrittenNotice: string;
+  overwriteErrorNotice: string;
   bottomSaveAs: string;
 
   // Control Panel
@@ -239,6 +254,9 @@ export interface UiDictionary {
   markResetColors: string;
   markMonoTitle: string;
   markMonoColorTitle: string;
+  markMonoByThemeLabel: string;
+  markMonoThemePickTitle: string;
+  markMonoThemeResetTitle: string;
   markColorTitle: string;
   markResetOneTitle: string;
 
@@ -300,6 +318,18 @@ const JA: UiDictionary = {
   themeCycleTitle: 'クリックでテーマをトグル切替 (BLACK / GRAY / MONO)',
   themeMenuOpenAria: 'テーマ一覧を開く',
   openFolder: '作業フォルダを開く',
+  folderConnected: '作業フォルダ接続中',
+  folderSwitchTitle: 'クリックして別の作業フォルダを選択',
+  folderDisconnectBtn: '解除',
+  folderDisconnectTitle: '作業フォルダの接続を解除して通常のブラウザ保存へ戻す（フォルダ内のファイルは削除されません）',
+  folderReconnectMsgPrefix: '前回の作業フォルダ',
+  folderReconnectMsgSuffix: 'との接続を継続するには「再接続する」を押してください。',
+  folderReconnectBtn: '再接続する',
+  workspaceModeSubheading: '作業ワークスペース',
+  workspaceModeVirtual: '通常保存（ブラウザ内ローカル）',
+  workspaceModeFsaPrefix: '作業フォルダ接続中',
+  workspaceDisconnectAction: '接続を解除して通常保存へ戻る',
+  workspaceModeHint: '作業フォルダ接続中は選択フォルダ内のファイルを直接読み書きします。解除するとブラウザ内保存データへ戻ります。',
   newItem: '新規作成',
   fullscreenEnter: 'フルスクリーン表示',
   fullscreenExit: 'フルスクリーン解除',
@@ -430,6 +460,9 @@ const JA: UiDictionary = {
   bottomPrint: '印刷',
   bottomOpen: 'ファイルを開く',
   bottomOverwrite: '上書き保存',
+  overwrittenBtn: '上書きしました',
+  overwrittenNotice: '上書きしました',
+  overwriteErrorNotice: '上書き保存に失敗しました',
   bottomSaveAs: '別名保存',
 
   controlPanelTitle: 'CONTROL PANEL',
@@ -527,6 +560,9 @@ const JA: UiDictionary = {
   markResetColors: '初期色',
   markMonoTitle: '単色切替',
   markMonoColorTitle: '全単色モードの色を選択',
+  markMonoByThemeLabel: '単色（テーマ別）',
+  markMonoThemePickTitle: 'このテーマの単色カラーを選択',
+  markMonoThemeResetTitle: 'このテーマの単色を初期色に戻す',
   markColorTitle: 'アイコン色を選択',
   markResetOneTitle: '初期色に戻す',
 
@@ -585,6 +621,18 @@ const EN: UiDictionary = {
   themeCycleTitle: 'Click to toggle theme (BLACK / GRAY / MONO)',
   themeMenuOpenAria: 'Open theme list',
   openFolder: 'OPEN FOLDER',
+  folderConnected: 'FOLDER LINKED',
+  folderSwitchTitle: 'Click to switch work folder',
+  folderDisconnectBtn: 'UNLINK',
+  folderDisconnectTitle: 'Disconnect work folder and return to browser storage (files on disk are not deleted)',
+  folderReconnectMsgPrefix: 'Previous work folder',
+  folderReconnectMsgSuffix: 'is saved. Click Reconnect to continue using it.',
+  folderReconnectBtn: 'Reconnect',
+  workspaceModeSubheading: 'WORKSPACE STORAGE',
+  workspaceModeVirtual: 'Browser Local Storage',
+  workspaceModeFsaPrefix: 'Linked Folder',
+  workspaceDisconnectAction: 'Unlink & Return to Browser Storage',
+  workspaceModeHint: 'When linked, edits write directly to the selected folder. Unlinking returns to browser-local storage without deleting any files.',
   newItem: 'NEW FILE',
   fullscreenEnter: 'Fullscreen',
   fullscreenExit: 'Exit Fullscreen',
@@ -715,6 +763,9 @@ const EN: UiDictionary = {
   bottomPrint: 'PRINT',
   bottomOpen: 'OPEN',
   bottomOverwrite: 'OVERWRITE',
+  overwrittenBtn: 'OVERWRITTEN',
+  overwrittenNotice: 'Overwritten',
+  overwriteErrorNotice: 'Failed to overwrite',
   bottomSaveAs: 'SAVE AS',
 
   controlPanelTitle: 'CONTROL PANEL',
@@ -812,6 +863,9 @@ const EN: UiDictionary = {
   markResetColors: 'RESET',
   markMonoTitle: 'Toggle Monochrome',
   markMonoColorTitle: 'Pick Monochrome Color',
+  markMonoByThemeLabel: 'MONO BY THEME',
+  markMonoThemePickTitle: 'Pick monochrome color for this theme',
+  markMonoThemeResetTitle: 'Reset this theme monochrome color',
   markColorTitle: 'Pick Icon Color',
   markResetOneTitle: 'Reset to Default',
 

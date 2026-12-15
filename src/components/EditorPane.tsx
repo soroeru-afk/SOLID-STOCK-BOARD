@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  AlertCircle,
   Bold,
   Bookmark,
   Check,
@@ -147,6 +148,7 @@ interface EditorPaneProps {
   onOpenStandaloneFile: () => void;
   onImportTextFiles: (files: File[]) => Promise<void>;
   onOverwriteSave: () => Promise<void>;
+  overwriteNotice?: { seq: number; fileName: string; isError?: boolean } | null;
   onSaveAs: () => Promise<void>;
   hasCategory: boolean;
   isLoadingWorkspace?: boolean;
@@ -183,6 +185,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       onOpenStandaloneFile,
       onImportTextFiles,
       onOverwriteSave,
+      overwriteNotice = null,
       onSaveAs,
       hasCategory,
       isLoadingWorkspace = false,
@@ -243,6 +246,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       'none'
     );
     const [copied, setCopied] = useState(false);
+    const [overwriting, setOverwriting] = useState(false);
     const [markMenuOpen, setMarkMenuOpen] = useState(false);
     const [mediaStripOpen, setMediaStripOpen] = useState(false);
     const [selectionInfo, setSelectionInfo] = useState<EditorSelectionInfo>({
@@ -2021,6 +2025,34 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           </div>
         )}
 
+        {/* Overwrite Save Confirmation Banner */}
+        {overwriteNotice && (
+          <div
+            key={overwriteNotice.seq}
+            role="status"
+            aria-live="polite"
+            className={`no-print pointer-events-none absolute bottom-14 right-3 z-40 flex items-center gap-2 border px-3.5 py-2 shadow-lg ${
+              overwriteNotice.isError
+                ? 'border-[#DC2626] bg-[var(--bg-panel)] text-[var(--text-primary)]'
+                : 'border-[#16A34A] bg-[var(--bg-panel)] text-[var(--text-primary)]'
+            }`}
+          >
+            {overwriteNotice.isError ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#DC2626]" />
+            ) : (
+              <Check className="h-3.5 w-3.5 shrink-0 text-[#16A34A]" />
+            )}
+            <span className="text-xs font-semibold tracking-wide whitespace-nowrap">
+              {overwriteNotice.isError
+                ? dict.overwriteErrorNotice
+                : dict.overwrittenNotice}
+            </span>
+            <span className="max-w-[200px] truncate border-l border-[var(--border-main)] pl-2 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+              {overwriteNotice.fileName}
+            </span>
+          </div>
+        )}
+
         {/* Bottom 6-Button Action Bar (COPY / CLEAR / PRINT / OPEN / OVERWRITE / SAVE AS) */}
         <div className="no-print grid grid-cols-6 gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-2">
           <button
@@ -2065,11 +2097,32 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
           <button
             type="button"
-            onClick={onOverwriteSave}
-            className="flex items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-surface)] py-2 font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap"
+            disabled={overwriting}
+            onClick={async () => {
+              if (overwriting) return;
+              setOverwriting(true);
+              try {
+                await onOverwriteSave();
+              } finally {
+                setOverwriting(false);
+              }
+            }}
+            className={`flex items-center justify-center gap-1.5 border px-1.5 py-2 font-mono-tabular text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-60 ${
+              overwriteNotice && !overwriteNotice.isError
+                ? 'border-[#16A34A] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+            }`}
           >
-            <Save className="h-3.5 w-3.5" />
-            <span>{dict.bottomOverwrite}</span>
+            {overwriteNotice && !overwriteNotice.isError ? (
+              <Check className="h-3.5 w-3.5 shrink-0 text-[#16A34A]" />
+            ) : (
+              <Save className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {overwriteNotice && !overwriteNotice.isError
+                ? dict.overwrittenBtn
+                : dict.bottomOverwrite}
+            </span>
           </button>
 
           <button

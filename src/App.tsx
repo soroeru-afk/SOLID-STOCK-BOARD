@@ -9,6 +9,7 @@ import {
   Minimize2,
   Plus,
   Search,
+  Unplug,
   X,
 } from 'lucide-react';
 import {
@@ -29,8 +30,10 @@ import {
 } from './types/workspace';
 import {
   clearAllWorkspaceData,
+  clearLastDirectoryHandle,
   createFsaBackend,
   createVirtualBackend,
+  FsaDirectoryHandle,
   loadLastDirectoryHandle,
   saveLastDirectoryHandle,
   verifyFsaPermission,
@@ -64,6 +67,7 @@ import { EditorPane, EditorPaneHandle } from './components/EditorPane';
 import { ControlPanel } from './components/ControlPanel';
 import { BackupCompareModal } from './components/BackupCompareModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { ConnectedPlugIcon } from './components/ConnectedPlugIcon';
 import {
   InitialWorkspaceData,
   loadLastSelectionForRoot,
@@ -105,6 +109,7 @@ const DEFAULT_SETTINGS: EditorSettings = {
   markColors: {},
   markMono: {},
   monoMarkColor: '',
+  monoMarkColorsByTheme: {},
   speechVoice: LOCAL_EDGE_VOICE_OPTIONS[0].id,
   voiceRates: {},
   voicePitches: {},
@@ -138,6 +143,20 @@ function loadInitialSettings(): EditorSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
     if (parsed.theme === 'white') parsed.theme = 'mono';
+    const activeTheme: AppTheme =
+      parsed.theme === 'gray' || parsed.theme === 'mono'
+        ? parsed.theme
+        : 'black';
+    if (
+      !parsed.monoMarkColorsByTheme &&
+      typeof parsed.monoMarkColor === 'string' &&
+      parsed.monoMarkColor.trim()
+    ) {
+      parsed.monoMarkColorsByTheme = {
+        [activeTheme]: parsed.monoMarkColor.trim(),
+      };
+      parsed.monoMarkColor = '';
+    }
     return { ...DEFAULT_SETTINGS, ...parsed };
   } catch {
     return DEFAULT_SETTINGS;
@@ -242,11 +261,20 @@ export default function App({ initialWorkspace }: AppProps) {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [panelStatusMsg, setPanelStatusMsg] = useState('READY');
+  const [overwriteNotice, setOverwriteNotice] = useState<{
+    seq: number;
+    fileName: string;
+    isError?: boolean;
+  } | null>(null);
 
   const [fsaNotice, setFsaNotice] = useState<{
     type: 'iframe' | 'unsupported' | 'error';
     message: string;
   } | null>(null);
+  const [pendingReconnectHandle, setPendingReconnectHandle] =
+    useState<FsaDirectoryHandle | null>(
+      () => initialWorkspace?.pendingReconnectHandle ?? null
+    );
 
   const [showNewModal, setShowNewModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -309,6 +337,7 @@ export default function App({ initialWorkspace }: AppProps) {
   const itemsByCategoryRef = useRef<Record<string, WorkspaceItem[]>>(itemsByCategory);
   itemsByCategoryRef.current = itemsByCategory;
   const saveTimerRef = useRef<number | null>(null);
+  const overwriteTimerRef = useRef<number | null>(null);
   const lastCheckedIdRef = useRef<string | null>(null);
   const lastCheckedCategoryRef = useRef<string | null>(null);
 
@@ -394,7 +423,7 @@ export default function App({ initialWorkspace }: AppProps) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
-    const themeColorMap: Record<'black' | 'gray' | 'mono', string> = {
+    const themeColorMap: Record<AppTheme, string> = {
       black: '#090B0E',
       gray: '#CFCFCF',
       mono: '#FFFFFF',
@@ -598,13 +627,15 @@ export default function App({ initialWorkspace }: AppProps) {
     [backend?.rootName]
   );
 
-  const flushPendingSave = useCallback(async () => {
+  const flushPendingSave = useCallback(async (): Promise<
+    { saved: WorkspaceItem } | { error: true } | null
+  > => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const pending = dirtyItemRef.current;
-    if (!pending || !backend) return;
+    if (!pending || !backend) return null;
 
     dirtyItemRef.current = null;
     const trimmedTitle = pending.item.title.trim();
@@ -701,7 +732,7 @@ export default function App({ initialWorkspace }: AppProps) {
         setSelectedItemId((prev) =>
           prev === pending.item.id ? saved.id : prev
         );
-        return;
+        return { saved };
       }
 
       const nextUiItem: WorkspaceItem =
@@ -727,8 +758,10 @@ export default function App({ initialWorkspace }: AppProps) {
       setSelectedItemId((prev) =>
         prev === pending.item.id ? saved.id : prev
       );
+      return { saved: nextUiItem };
     } catch {
       setPanelStatusMsg('SAVE ERROR');
+      return { error: true };
     }
   }, [backend, migrateItemMetadataKeys, resolveUniqueHtmlFileName]);
 
@@ -744,6 +777,9 @@ export default function App({ initialWorkspace }: AppProps) {
           setBackend(fsa);
           await refreshWorkspace(fsa);
           return;
+        }
+        if (mounted) {
+          setPendingReconnectHandle(lastHandle);
         }
       }
       const virtual = await createVirtualBackend();
@@ -793,6 +829,7 @@ export default function App({ initialWorkspace }: AppProps) {
         return;
       }
       await saveLastDirectoryHandle(handle);
+      setPendingReconnectHandle(null);
       const fsa = createFsaBackend(handle);
       setBackend(fsa);
       setPanelStatusMsg(`MOUNTED: ${handle.name}`);
@@ -821,6 +858,55 @@ export default function App({ initialWorkspace }: AppProps) {
     }
   };
 
+  const handleReconnectLocalFolder = async () => {
+    if (!pendingReconnectHandle) return;
+    await flushPendingSave();
+    setFsaNotice(null);
+    const ok = await verifyFsaPermission(pendingReconnectHandle, true);
+    if (!ok) {
+      setFsaNotice({
+        type: 'error',
+        message:
+          settings.lang === 'en'
+            ? 'Read/write permission was denied.'
+            : 'フォルダへの読み書き権限が許可されませんでした。',
+      });
+      return;
+    }
+    await saveLastDirectoryHandle(pendingReconnectHandle);
+    const fsa = createFsaBackend(pendingReconnectHandle);
+    setPendingReconnectHandle(null);
+    setBackend(fsa);
+    setPanelStatusMsg(`MOUNTED: ${fsa.rootName}`);
+    await refreshWorkspace(fsa);
+  };
+
+  const handleDisconnectLocalFolder = async () => {
+    await flushPendingSave();
+    await clearLastDirectoryHandle();
+    setPendingReconnectHandle(null);
+    setFsaNotice(null);
+
+    if (backend?.mode !== 'fsa') {
+      return;
+    }
+
+    setSearchQuery('');
+    setStatusFilter('すべて');
+    setCheckedItemIds([]);
+    setCheckedCategories([]);
+    setBackupDiffReport(null);
+
+    const virtual = await createVirtualBackend();
+    setBackend(virtual);
+    await refreshWorkspace(virtual);
+    setPanelStatusMsg(
+      settings.lang === 'en'
+        ? 'UNLINKED: BROWSER STORAGE'
+        : '作業フォルダ解除: 通常保存へ復帰'
+    );
+  };
+
   const handleClearAllWorkspace = async () => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -828,6 +914,7 @@ export default function App({ initialWorkspace }: AppProps) {
     }
     dirtyItemRef.current = null;
     setFsaNotice(null);
+    setPendingReconnectHandle(null);
 
     await clearAllWorkspaceData();
     kvRemove(MANUAL_ORDER_STORAGE_KEY);
@@ -1572,37 +1659,81 @@ export default function App({ initialWorkspace }: AppProps) {
     openStandaloneInputRef.current?.click();
   };
 
-  const handleOverwriteSave = async () => {
+  const showOverwriteFeedback = useCallback(
+    (fileName: string, isError = false) => {
+      if (overwriteTimerRef.current !== null) {
+        window.clearTimeout(overwriteTimerRef.current);
+      }
+      setOverwriteNotice((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        fileName,
+        isError,
+      }));
+      overwriteTimerRef.current = window.setTimeout(() => {
+        setOverwriteNotice(null);
+        overwriteTimerRef.current = null;
+      }, isError ? 2800 : 2200);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (overwriteTimerRef.current !== null) {
+        window.clearTimeout(overwriteTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOverwriteSave = useCallback(async () => {
     if (!selectedItem || !backend) return;
-    await flushPendingSave();
+    const flushed = await flushPendingSave();
+    if (flushed && 'error' in flushed) {
+      showOverwriteFeedback(selectedItem.fileName, true);
+      return;
+    }
+
+    const targetItem =
+      flushed && 'saved' in flushed ? flushed.saved : selectedItem;
     const fallbackTitle =
-      selectedItem.extension === 'html'
-        ? stripExtension(selectedItem.fileName) || '無題'
+      targetItem.extension === 'html'
+        ? stripExtension(targetItem.fileName) || '無題'
         : '無題';
     const itemToSave: WorkspaceItem = {
-      ...selectedItem,
-      title: selectedItem.title.trim() || fallbackTitle,
+      ...targetItem,
+      title: targetItem.title.trim() || fallbackTitle,
     };
-    const saved = await backend.saveItem(
-      selectedItem.categoryName,
-      itemToSave,
-      selectedItem.fileName
-    );
-    setItems((prev) =>
-      prev.map((it) => (it.id === saved.id ? saved : it))
-    );
-    setItemsByCategory((prev) => {
-      const catList = prev[saved.categoryName];
-      if (!catList) return prev;
-      return {
-        ...prev,
-        [saved.categoryName]: catList.map((it) =>
-          it.id === saved.id ? saved : it
-        ),
-      };
-    });
-    setPanelStatusMsg(`OVERWRITTEN: ${saved.fileName}`);
-  };
+
+    try {
+      const saved = await backend.saveItem(
+        targetItem.categoryName,
+        itemToSave,
+        targetItem.fileName
+      );
+      const nextUiItem: WorkspaceItem =
+        targetItem.title.trim() === ''
+          ? { ...saved, title: targetItem.title }
+          : saved;
+      setItems((prev) =>
+        prev.map((it) => (it.id === saved.id ? nextUiItem : it))
+      );
+      setItemsByCategory((prev) => {
+        const catList = prev[saved.categoryName];
+        if (!catList) return prev;
+        return {
+          ...prev,
+          [saved.categoryName]: catList.map((it) =>
+            it.id === saved.id ? nextUiItem : it
+          ),
+        };
+      });
+      setPanelStatusMsg(`OVERWRITTEN: ${saved.fileName}`);
+      showOverwriteFeedback(saved.fileName, false);
+    } catch {
+      setPanelStatusMsg('SAVE ERROR');
+      showOverwriteFeedback(targetItem.fileName, true);
+    }
+  }, [backend, flushPendingSave, selectedItem, showOverwriteFeedback]);
 
   const handleSaveAs = async () => {
     if (!selectedItem) return;
@@ -1940,12 +2071,16 @@ export default function App({ initialWorkspace }: AppProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        flushPendingSave();
+        if (selectedItem) {
+          void handleOverwriteSave();
+        } else {
+          void flushPendingSave();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [flushPendingSave]);
+  }, [flushPendingSave, handleOverwriteSave, selectedItem]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -2382,14 +2517,40 @@ export default function App({ initialWorkspace }: AppProps) {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenLocalFolder}
-            className="flex h-7 items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap shrink-0"
-          >
-            <FolderOpen className="h-3 w-3 text-[var(--accent)]" />
-            <span>{dict.openFolder}</span>
-          </button>
+          {backend?.mode === 'fsa' ? (
+            <div className="flex h-7 shrink-0 items-center border border-[#10B981]/75 bg-[var(--bg-surface)]">
+              <button
+                type="button"
+                onClick={handleOpenLocalFolder}
+                title={`${dict.folderConnected}: ${backend.rootName}\n${dict.folderSwitchTitle}`}
+                className="flex h-full items-center gap-1.5 px-2 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)] whitespace-nowrap"
+              >
+                <ConnectedPlugIcon className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                <span>{dict.folderConnected}</span>
+                <span className="hidden 2xl:inline max-w-[100px] truncate border-l border-[var(--border-main)] pl-1.5 font-mono-tabular text-[10px] font-normal text-[var(--text-secondary)]">
+                  {backend.rootName}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDisconnectLocalFolder()}
+                title={dict.folderDisconnectTitle}
+                className="flex h-full items-center gap-1 border-l border-[var(--border-main)] px-2 text-[10px] font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              >
+                <Unplug className="h-3 w-3 shrink-0" />
+                <span>{dict.folderDisconnectBtn}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleOpenLocalFolder}
+              className="flex h-7 items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="h-3 w-3 text-[var(--accent)]" />
+              <span>{dict.openFolder}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -2429,6 +2590,41 @@ export default function App({ initialWorkspace }: AppProps) {
           </button>
         </div>
       </header>
+
+      {/* Optional Reconnect Banner when a previously linked Work Folder needs permission re-grant */}
+      {pendingReconnectHandle && backend?.mode !== 'fsa' && (
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#10B981]/70 bg-[var(--bg-surface)] px-5 py-2 text-xs text-[var(--text-primary)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <ConnectedPlugIcon className="h-4 w-4 shrink-0 text-[#10B981]" />
+            <span className="truncate">
+              {dict.folderReconnectMsgPrefix}「
+              <strong className="font-mono-tabular font-semibold">
+                {pendingReconnectHandle.name}
+              </strong>
+              」{dict.folderReconnectMsgSuffix}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleReconnectLocalFolder()}
+              className="flex items-center gap-1 border border-[#10B981] bg-[#10B981]/15 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[#10B981]/25 whitespace-nowrap"
+            >
+              <ConnectedPlugIcon className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+              <span>{dict.folderReconnectBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDisconnectLocalFolder()}
+              title={dict.folderDisconnectTitle}
+              className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] whitespace-nowrap"
+            >
+              <Unplug className="h-3 w-3 shrink-0" />
+              <span>{dict.folderDisconnectBtn}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Optional Notice when Browser Blocks Folder Picker Inside Iframe */}
       {fsaNotice && (
@@ -2558,6 +2754,7 @@ export default function App({ initialWorkspace }: AppProps) {
           onOpenStandaloneFile={handleOpenStandaloneFile}
           onImportTextFiles={(files) => importStandaloneFiles(files)}
           onOverwriteSave={handleOverwriteSave}
+          overwriteNotice={overwriteNotice}
           onSaveAs={handleSaveAs}
           hasCategory={categories.length > 0}
           isLoadingWorkspace={!backend}
@@ -2600,6 +2797,10 @@ export default function App({ initialWorkspace }: AppProps) {
           onExportBackup={() => void handleExportBackup()}
           onImportBackup={handleTriggerImportBackup}
           onClearWorkspace={() => void handleClearAllWorkspace()}
+          workspaceMode={backend?.mode ?? null}
+          workspaceRootName={backend?.rootName ?? ''}
+          onOpenFolder={() => void handleOpenLocalFolder()}
+          onDisconnectFolder={handleDisconnectLocalFolder}
           ttsVoices={ttsVoices}
           localEdgeStatus={localEdgeStatus}
           onCheckLocalEdge={handleCheckLocalEdge}

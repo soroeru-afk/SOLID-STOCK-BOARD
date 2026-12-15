@@ -8,6 +8,7 @@ import { kvGet, kvSet, STORAGE_KEYS } from './kvStore';
 import {
   createFsaBackend,
   createVirtualBackend,
+  FsaDirectoryHandle,
   loadLastDirectoryHandle,
   verifyFsaPermission,
 } from './workspaceFs';
@@ -25,6 +26,7 @@ export interface InitialWorkspaceData {
   items: WorkspaceItem[];
   categoryMedia: MediaAsset[];
   selectedItemId: string | null;
+  pendingReconnectHandle?: FsaDirectoryHandle | null;
 }
 
 function parseJsonRecord<T>(raw: string | null): Record<string, T> {
@@ -199,6 +201,7 @@ export async function loadWorkspaceSnapshot(
 }
 
 export async function preloadInitialWorkspace(): Promise<InitialWorkspaceData> {
+  let pendingReconnectHandle: FsaDirectoryHandle | null = null;
   try {
     const lastHandle = await loadLastDirectoryHandle();
     if (lastHandle) {
@@ -207,11 +210,16 @@ export async function preloadInitialWorkspace(): Promise<InitialWorkspaceData> {
         const fsa = createFsaBackend(lastHandle);
         return await loadWorkspaceSnapshot(fsa);
       }
+      pendingReconnectHandle = lastHandle;
     }
   } catch {
     // Fall back to virtual workspace if FSA handle fails
   }
 
   const virtual = await createVirtualBackend();
-  return await loadWorkspaceSnapshot(virtual);
+  const snapshot = await loadWorkspaceSnapshot(virtual);
+  return {
+    ...snapshot,
+    pendingReconnectHandle,
+  };
 }
