@@ -14,6 +14,7 @@ export const STORAGE_KEYS = {
   CATEGORY_VIEW: 'solid-stock-cat-view-v1',
   LAST_SELECTION: 'solid-stock-last-selection-v1',
   VIRTUAL_CLEARED: 'solid-stock-virtual-cleared-v1',
+  PRINT_SETTINGS: 'solid-stock-print-settings-v1',
 } as const;
 
 const MIGRATION_SOURCES: Array<{
@@ -62,6 +63,10 @@ const MIGRATION_SOURCES: Array<{
   },
   {
     canonicalKey: STORAGE_KEYS.VIRTUAL_CLEARED,
+    legacyKeys: [],
+  },
+  {
+    canonicalKey: STORAGE_KEYS.PRINT_SETTINGS,
     legacyKeys: [],
   },
 ];

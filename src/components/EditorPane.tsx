@@ -55,6 +55,10 @@ import {
 } from './VisualTextEditor';
 import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
 import {
+  PRINT_FONT_OPTIONS,
+  PrintPreviewModal,
+} from './PrintPreviewModal';
+import {
   clearVisualMarkRange,
   shiftVisualMarksForEdit,
   toggleVisualMarkRange,
@@ -255,6 +259,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       kind: 'image' | 'video';
       caption: string;
     } | null>(null);
+    const [printModalOpen, setPrintModalOpen] = useState(false);
 
     useEffect(() => {
       if (!markMenuOpen) return;
@@ -1014,7 +1019,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     };
 
     const handlePrint = () => {
-      window.print();
+      setPrintModalOpen(true);
     };
 
     const processMediaFiles = async (files: File[]) => {
@@ -2070,6 +2075,25 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             </div>
           </div>
         )}
+
+        <PrintPreviewModal
+          isOpen={printModalOpen}
+          onClose={() => setPrintModalOpen(false)}
+          text={item.body}
+          documentTitle={
+            item.title || stripExtension(item.fileName) || 'SOLID STOCK DOCUMENT'
+          }
+          defaultFontFamily={
+            settings.fontFamily === 'sans'
+              ? PRINT_FONT_OPTIONS[1].value
+              : settings.fontFamily === 'serif'
+              ? PRINT_FONT_OPTIONS[2].value
+              : settings.fontFamily === 'mono'
+              ? PRINT_FONT_OPTIONS[4].value
+              : PRINT_FONT_OPTIONS[0].value
+          }
+          setStatusText={onStatusNotify}
+        />
       </main>
     );
   }
