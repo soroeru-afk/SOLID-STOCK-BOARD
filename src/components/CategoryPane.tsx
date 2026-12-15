@@ -65,7 +65,15 @@ interface CategoryPaneProps {
     categoryName: string | null
   ) => WorkspaceItem[];
   sortOption: SortOption;
-  settings: Pick<EditorSettings, 'lang' | 'markColors' | 'markMono'>;
+  settings: Pick<
+    EditorSettings,
+    | 'lang'
+    | 'markColors'
+    | 'markMono'
+    | 'monoMarkColor'
+    | 'categoryFontSize'
+    | 'itemTitleFontSize'
+  >;
   getItemMark: (item: WorkspaceItem) => MarkId | null;
   onSelectItemFromTree: (
     categoryName: string,
@@ -136,6 +144,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
 
   const dragCounterRef = useRef(0);
   const draggingCategoryRef = useRef<string | null>(null);
+  const categoryFontSize = settings.categoryFontSize ?? 13;
+  const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
 
   const checkedSet = new Set(checkedCategories);
   const checkedVisibleCategories = categories
@@ -579,7 +589,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                       setEditingName(null);
                       onSelectCategory(e.target.value);
                     }}
-                    className="w-full cursor-pointer appearance-none border border-[var(--border-strong)] bg-[var(--bg-input)] py-2 pl-2.5 pr-7 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-40"
+                    style={{ fontSize: `${categoryFontSize}px` }}
+                    className="w-full cursor-pointer appearance-none border border-[var(--border-strong)] bg-[var(--bg-input)] py-2 pl-2.5 pr-7 font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-40"
                   >
                     {categories.map((cat) => (
                       <option
@@ -649,7 +660,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                               setEditingName(null);
                             }
                           }}
-                          className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                          style={{ fontSize: `${categoryFontSize}px` }}
+                          className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 font-medium text-[var(--text-primary)] focus:outline-none"
                         />
                         <button
                           type="button"
@@ -672,7 +684,10 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                       <>
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
                           <FolderOpen className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                          <span
+                            style={{ fontSize: `${categoryFontSize}px` }}
+                            className="truncate font-semibold text-[var(--text-primary)]"
+                          >
                             {activeCat.name}
                           </span>
                           <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--text-muted)]">
@@ -911,7 +926,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                                 setEditingName(null);
                               }
                             }}
-                            className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                            style={{ fontSize: `${categoryFontSize}px` }}
+                            className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 font-medium text-[var(--text-primary)] focus:outline-none"
                           />
                           <button
                             type="button"
@@ -970,7 +986,10 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           ) : (
                             <Folder className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                           )}
-                          <span className="truncate text-[13px] font-medium">
+                          <span
+                            style={{ fontSize: `${categoryFontSize}px` }}
+                            className="truncate font-medium"
+                          >
                             {cat.name}
                           </span>
                         </button>
@@ -1104,7 +1123,10 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                                     />
                                   </span>
                                 )}
-                                <span className="min-w-0 flex-1 truncate text-[11px]">
+                                <span
+                                  style={{ fontSize: `${itemTitleFontSize}px` }}
+                                  className="min-w-0 flex-1 truncate"
+                                >
                                   {item.title}
                                 </span>
                               </button>

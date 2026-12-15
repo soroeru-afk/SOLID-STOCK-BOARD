@@ -10,8 +10,10 @@ import {
   isVideoPath,
   parseFileContent,
   sanitizeFileName,
+  sanitizeHtmlFileName,
   serializeFileContent,
 } from './markdown';
+import { kvGet, kvSet, STORAGE_KEYS } from './kvStore';
 
 // Type augmentations for Browser File System Access API
 interface FsaWritable {
@@ -143,6 +145,32 @@ export async function loadLastDirectoryHandle(): Promise<FsaDirectoryHandle | nu
     return null;
   } catch {
     return null;
+  }
+}
+
+export async function clearLastDirectoryHandle(): Promise<void> {
+  const clearInDb = async (dbName: string) => {
+    try {
+      const db = await openIdb(dbName, 1, (d) => {
+        if (!d.objectStoreNames.contains(HANDLE_STORE)) {
+          d.createObjectStore(HANDLE_STORE);
+        }
+      });
+      const tx = db.transaction(HANDLE_STORE, 'readwrite');
+      tx.objectStore(HANDLE_STORE).delete('lastRoot');
+      await new Promise<void>((res) => {
+        tx.oncomplete = () => res();
+        tx.onerror = () => res();
+      });
+      db.close();
+    } catch {
+      // Ignore missing or unavailable IDB
+    }
+  };
+
+  await clearInDb(HANDLE_DB_NAME);
+  if (await hasExistingIdb(LEGACY_HANDLE_DB_NAME)) {
+    await clearInDb(LEGACY_HANDLE_DB_NAME);
   }
 }
 
@@ -326,10 +354,10 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       const dir = await rootHandle.getDirectoryHandle(categoryName, {
         create: true,
       });
-      const nextFileName = sanitizeFileName(
-        item.fileName || item.title,
-        item.extension
-      );
+      const nextFileName =
+        item.extension === 'html'
+          ? sanitizeHtmlFileName(item.fileName || item.title)
+          : sanitizeFileName(item.fileName || item.title, item.extension);
       const now = Date.now();
       const rawContent = serializeFileContent(
         item.extension,
@@ -645,6 +673,8 @@ async function seedVirtualDbIfEmpty(db: IDBDatabase): Promise<void> {
   });
   if (count > 0) return;
 
+  if (kvGet(STORAGE_KEYS.VIRTUAL_CLEARED) === '1') return;
+
   if (await migrateLegacyVirtualDbIfPresent(db)) return;
 
   const now = Date.now();
@@ -738,6 +768,53 @@ async function seedVirtualDbIfEmpty(db: IDBDatabase): Promise<void> {
     tx.oncomplete = () => res();
     tx.onerror = () => rej(tx.error);
   });
+}
+
+export async function clearAllWorkspaceData(): Promise<void> {
+  kvSet(STORAGE_KEYS.VIRTUAL_CLEARED, '1');
+  await clearLastDirectoryHandle();
+
+  try {
+    const db = await openVirtualDb();
+    const tx = db.transaction(['categories', 'files', 'assets'], 'readwrite');
+    tx.objectStore('categories').clear();
+    tx.objectStore('files').clear();
+    tx.objectStore('assets').clear();
+    await new Promise<void>((res) => {
+      tx.oncomplete = () => res();
+      tx.onerror = () => res();
+    });
+    db.close();
+  } catch {
+    // Ignore virtual DB clear error
+  }
+
+  try {
+    if (await hasExistingIdb(LEGACY_VIRTUAL_DB_NAME)) {
+      const legacyDb = await openIdb(LEGACY_VIRTUAL_DB_NAME, VIRTUAL_DB_VERSION, (d) => {
+        if (!d.objectStoreNames.contains('categories')) {
+          d.createObjectStore('categories', { keyPath: 'name' });
+        }
+        if (!d.objectStoreNames.contains('files')) {
+          d.createObjectStore('files', { keyPath: 'key' });
+        }
+        if (!d.objectStoreNames.contains('assets')) {
+          d.createObjectStore('assets', { keyPath: 'key' });
+        }
+      });
+      const tx = legacyDb.transaction(['categories', 'files', 'assets'], 'readwrite');
+      tx.objectStore('categories').clear();
+      tx.objectStore('files').clear();
+      tx.objectStore('assets').clear();
+      await new Promise<void>((res) => {
+        tx.oncomplete = () => res();
+        tx.onerror = () => res();
+      });
+      legacyDb.close();
+    }
+  } catch {
+    // Ignore legacy DB clear error
+  }
 }
 
 export async function createVirtualBackend(): Promise<WorkspaceBackend> {
@@ -930,10 +1007,10 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
       item: WorkspaceItem,
       previousFileName?: string
     ): Promise<WorkspaceItem> {
-      const nextFileName = sanitizeFileName(
-        item.fileName || item.title,
-        item.extension
-      );
+      const nextFileName =
+        item.extension === 'html'
+          ? sanitizeHtmlFileName(item.fileName || item.title)
+          : sanitizeFileName(item.fileName || item.title, item.extension);
       const now = Date.now();
       const rawContent = serializeFileContent(
         item.extension,

@@ -1,16 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Download,
   GripVertical,
   MessageSquare,
+  Play,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
+  Square,
+  Trash2,
   Upload,
+  Volume2,
 } from 'lucide-react';
-import { EditorSettings, MarkId } from '../types/workspace';
+import { EditorFontFamily, EditorSettings, MarkId } from '../types/workspace';
 import { TEXT_DIVIDERS } from '../lib/textTools';
 import { UiDictionary } from '../lib/i18n';
 import { kvGet, kvSet, STORAGE_KEYS } from '../lib/kvStore';
@@ -20,6 +25,16 @@ import {
   MarkIcon,
   resolveMarkStyle,
 } from '../lib/marks';
+import {
+  isLocalEdgeVoiceId,
+  LOCAL_EDGE_VOICE_OPTIONS,
+  playLocalEdgeTtsQueue,
+  resolveVoiceParams,
+  stopLocalEdgeTts,
+  subscribeLocalEdgeTtsState,
+  TtsVoiceOption,
+  updateLocalEdgeTtsVolume,
+} from '../lib/localEdgeTts';
 
 type PanelSectionId =
   | 'status'
@@ -30,7 +45,7 @@ type PanelSectionId =
   | 'typography'
   | 'settings';
 
-type SettingsSubTab = 'marks' | 'backup';
+type SettingsSubTab = 'marks' | 'audio' | 'backup';
 
 const DEFAULT_SECTION_ORDER: PanelSectionId[] = [
   'status',
@@ -117,6 +132,11 @@ interface ControlPanelProps {
   backupBusy: 'idle' | 'exporting' | 'comparing';
   onExportBackup: () => void;
   onImportBackup: () => void;
+  onClearWorkspace: () => Promise<void> | void;
+  ttsVoices: TtsVoiceOption[];
+  localEdgeStatus: 'unknown' | 'checking' | 'connected' | 'disconnected';
+  onCheckLocalEdge: () => Promise<boolean>;
+  onStopNoteSpeech: () => void;
 }
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
@@ -141,11 +161,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   backupBusy,
   onExportBackup,
   onImportBackup,
+  onClearWorkspace,
+  ttsVoices,
+  localEdgeStatus,
+  onCheckLocalEdge,
+  onStopNoteSpeech,
 }) => {
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
   const [findNotice, setFindNotice] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('marks');
+  const [confirmClearWorkspace, setConfirmClearWorkspace] = useState(false);
+  const [clearingWorkspace, setClearingWorkspace] = useState(false);
+  const [isTestPlaying, setIsTestPlaying] = useState(false);
+  const testSessionRef = useRef(0);
+  const isLocalTestRef = useRef(false);
 
   const [sectionOrder, setSectionOrder] =
     useState<PanelSectionId[]>(loadSectionOrder);
@@ -155,6 +185,24 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [dragReadyId, setDragReadyId] = useState<PanelSectionId | null>(null);
   const [draggingId, setDraggingId] = useState<PanelSectionId | null>(null);
   const [dragOverId, setDragOverId] = useState<PanelSectionId | null>(null);
+
+  useEffect(() => {
+    if (!collapsedMap.settings && settingsTab === 'audio') {
+      void onCheckLocalEdge();
+    }
+  }, [collapsedMap.settings, settingsTab, onCheckLocalEdge]);
+
+  useEffect(() => {
+    const unsub = subscribeLocalEdgeTtsState((playing) => {
+      if (!playing && isLocalTestRef.current) {
+        isLocalTestRef.current = false;
+        setIsTestPlaying(false);
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, []);
 
   if (!settings.showControlPanel) {
     return (
@@ -252,9 +300,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     const allMono = MARK_DEFINITIONS.every((m) =>
       Boolean(settings.markMono?.[m.id])
     );
-    const anyCustomized = MARK_DEFINITIONS.some(
-      (m) => resolveMarkStyle(m.id, settings).isCustomized
-    );
+    const monoColor = settings.monoMarkColor?.trim() || '';
+    const monoPickerColor =
+      monoColor || (settings.theme === 'black' ? '#ECEFF4' : '#141414');
+    const anyCustomized =
+      Boolean(monoColor) ||
+      MARK_DEFINITIONS.some((m) => resolveMarkStyle(m.id, settings).isCustomized);
 
     const toggleAllMono = () => {
       const nextMono: Partial<Record<MarkId, boolean>> = {};
@@ -266,7 +317,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     };
 
     const resetAllMarks = () => {
-      onUpdateSettings({ markColors: {}, markMono: {} });
+      onUpdateSettings({ markColors: {}, markMono: {}, monoMarkColor: '' });
     };
 
     return (
@@ -276,6 +327,31 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             {dict.markColorSubheading}
           </span>
           <div className="flex items-center gap-1">
+            <label
+              title={dict.markMonoColorTitle}
+              className="relative h-[22px] w-[22px] shrink-0 cursor-pointer border border-[var(--border-strong)] bg-[var(--bg-input)] p-0.5"
+            >
+              <span
+                className="block h-full w-full"
+                style={{ backgroundColor: monoPickerColor }}
+              />
+              <input
+                type="color"
+                aria-label={dict.markMonoColorTitle}
+                value={monoPickerColor}
+                onChange={(e) => {
+                  const nextMono: Partial<Record<MarkId, boolean>> = {};
+                  for (const m of MARK_DEFINITIONS) {
+                    nextMono[m.id] = true;
+                  }
+                  onUpdateSettings({
+                    monoMarkColor: e.target.value,
+                    markMono: nextMono,
+                  });
+                }}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              />
+            </label>
             <button
               type="button"
               onClick={toggleAllMono}
@@ -405,39 +481,454 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     );
   };
 
-  const renderSettingsBackupTab = () => (
-    <div className="space-y-2">
-      <div className="grid grid-cols-2 gap-1.5">
+  const renderSettingsAudioTab = () => {
+    const activeVoiceId =
+      settings.speechVoice ||
+      ttsVoices[0]?.id ||
+      LOCAL_EDGE_VOICE_OPTIONS[0].id;
+    const activeVoiceOpt = ttsVoices.find((v) => v.id === activeVoiceId);
+    const activeParams = resolveVoiceParams(
+      activeVoiceId,
+      settings.voiceRates,
+      settings.voicePitches,
+      settings.voiceVolumes,
+      activeVoiceOpt?.label
+    );
+
+    const stopTestAudio = () => {
+      testSessionRef.current += 1;
+      isLocalTestRef.current = false;
+      stopLocalEdgeTts();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setIsTestPlaying(false);
+    };
+
+    const handleToggleTestAudio = () => {
+      if (isTestPlaying) {
+        stopTestAudio();
+        return;
+      }
+      onStopNoteSpeech();
+      stopTestAudio();
+      const mySession = testSessionRef.current;
+      setIsTestPlaying(true);
+
+      if (isLocalEdgeVoiceId(activeVoiceId)) {
+        isLocalTestRef.current = true;
+        void playLocalEdgeTtsQueue({
+          text: dict.speechSampleText,
+          voiceId: activeVoiceId,
+          speed: activeParams.rate,
+          pitch: activeParams.pitch,
+          volume: activeParams.volume,
+          onComplete: () => {
+            if (testSessionRef.current === mySession) {
+              isLocalTestRef.current = false;
+              setIsTestPlaying(false);
+            }
+          },
+          onError: () => {
+            if (testSessionRef.current === mySession) {
+              isLocalTestRef.current = false;
+              setIsTestPlaying(false);
+              void onCheckLocalEdge();
+            }
+          },
+        });
+      } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const utter = new SpeechSynthesisUtterance(dict.speechSampleText);
+        const voices = window.speechSynthesis.getVoices();
+        const matched = voices.find(
+          (v) =>
+            `browser:${v.voiceURI || v.name}` === activeVoiceId ||
+            v.name === activeVoiceOpt?.voiceName
+        );
+        if (matched) {
+          utter.voice = matched;
+        }
+        utter.lang = matched?.lang || 'ja-JP';
+        utter.rate = activeParams.rate;
+        utter.pitch = activeParams.pitch;
+        utter.volume = activeParams.volume;
+        utter.onend = () => {
+          if (testSessionRef.current === mySession) {
+            setIsTestPlaying(false);
+          }
+        };
+        utter.onerror = () => {
+          if (testSessionRef.current === mySession) {
+            setIsTestPlaying(false);
+          }
+        };
+        window.speechSynthesis.speak(utter);
+      } else {
+        setIsTestPlaying(false);
+      }
+    };
+
+    const updateVoiceParam = (
+      kind: 'rate' | 'pitch' | 'volume',
+      value: number
+    ) => {
+      if (kind === 'rate') {
+        onUpdateSettings({
+          voiceRates: {
+            ...(settings.voiceRates ?? {}),
+            [activeVoiceId]: value,
+          },
+        });
+      } else if (kind === 'pitch') {
+        onUpdateSettings({
+          voicePitches: {
+            ...(settings.voicePitches ?? {}),
+            [activeVoiceId]: value,
+          },
+        });
+      } else {
+        updateLocalEdgeTtsVolume(value);
+        onUpdateSettings({
+          voiceVolumes: {
+            ...(settings.voiceVolumes ?? {}),
+            [activeVoiceId]: value,
+          },
+        });
+      }
+    };
+
+    const resetCurrentVoice = () => {
+      const nextRates = { ...(settings.voiceRates ?? {}) };
+      const nextPitches = { ...(settings.voicePitches ?? {}) };
+      const nextVolumes = { ...(settings.voiceVolumes ?? {}) };
+      delete nextRates[activeVoiceId];
+      delete nextPitches[activeVoiceId];
+      delete nextVolumes[activeVoiceId];
+      onUpdateSettings({
+        voiceRates: nextRates,
+        voicePitches: nextPitches,
+        voiceVolumes: nextVolumes,
+      });
+      const preset = resolveVoiceParams(
+        activeVoiceId,
+        undefined,
+        undefined,
+        undefined,
+        activeVoiceOpt?.label
+      );
+      updateLocalEdgeTtsVolume(preset.volume);
+    };
+
+    const resetAllVoices = () => {
+      onUpdateSettings({
+        voiceRates: {},
+        voicePitches: {},
+        voiceVolumes: {},
+      });
+      const preset = resolveVoiceParams(
+        activeVoiceId,
+        undefined,
+        undefined,
+        undefined,
+        activeVoiceOpt?.label
+      );
+      updateLocalEdgeTtsVolume(preset.volume);
+    };
+
+    const statusColorClass =
+      localEdgeStatus === 'connected'
+        ? 'bg-[#10B981]'
+        : localEdgeStatus === 'checking'
+        ? 'bg-[#F59E0B]'
+        : 'bg-[#EF4444]';
+    const statusText =
+      localEdgeStatus === 'connected'
+        ? dict.audioConnected
+        : localEdgeStatus === 'checking'
+        ? dict.audioChecking
+        : dict.audioDisconnected;
+
+    return (
+      <div className="space-y-3">
+        {/* Local Edge-TTS Server Status */}
+        <div className="border border-[var(--border-main)] bg-[var(--bg-input)] p-2">
+          <div className="mb-1.5 flex items-center justify-between gap-1">
+            <span className="truncate font-mono-tabular text-[10px] font-semibold text-[var(--text-secondary)]">
+              {dict.audioEngineLabel}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`inline-block h-2 w-2 shrink-0 ${statusColorClass}`}
+              />
+              <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                {statusText}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void onCheckLocalEdge()}
+              disabled={localEdgeStatus === 'checking'}
+              className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`h-2.5 w-2.5 ${
+                  localEdgeStatus === 'checking' ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{dict.audioRecheckBtn}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Voice Selection */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+            {dict.audioVoiceLabel}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {LOCAL_EDGE_VOICE_OPTIONS.map((v) => {
+              const isSelected = activeVoiceId === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ speechVoice: v.id })}
+                  className={`border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                      : 'border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {v.shortLabel || v.label}
+                </button>
+              );
+            })}
+          </div>
+          <select
+            aria-label={dict.speechVoiceSelectAria}
+            value={activeVoiceId}
+            onChange={(e) => onUpdateSettings({ speechVoice: e.target.value })}
+            className="w-full cursor-pointer border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+          >
+            {ttsVoices.map((v) => (
+              <option
+                key={v.id}
+                value={v.id}
+                className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+              >
+                {v.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Play Test / Stop */}
         <button
           type="button"
-          disabled={backupBusy !== 'idle'}
-          onClick={onExportBackup}
-          className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-40 whitespace-nowrap"
+          onClick={handleToggleTestAudio}
+          className={`flex w-full items-center justify-center gap-1.5 border px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+            isTestPlaying
+              ? 'border-[#DC2626] bg-[#DC2626] text-white hover:bg-[#EF4444]'
+              : 'border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+          }`}
         >
-          <Download className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-          <span className="truncate">
-            {backupBusy === 'exporting'
-              ? dict.backupExporting
-              : dict.backupExportAll}
-          </span>
+          {isTestPlaying ? (
+            <>
+              <Square className="h-3 w-3 shrink-0 fill-current" />
+              <span>{dict.audioTestStop}</span>
+            </>
+          ) : (
+            <>
+              <Play className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+              <span>{dict.audioTestPlay}</span>
+            </>
+          )}
         </button>
-        <button
-          type="button"
-          disabled={backupBusy !== 'idle'}
-          onClick={onImportBackup}
-          className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-40 whitespace-nowrap"
-        >
-          <Upload className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-          <span className="truncate">
-            {backupBusy === 'comparing'
-              ? dict.backupComparing
-              : dict.backupCompareImport}
-          </span>
-        </button>
+
+        {/* Speed, Volume, Pitch Sliders */}
+        <div className="space-y-2.5 border-t border-[var(--border-main)] pt-2.5">
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="text-[var(--text-secondary)]">
+                {dict.audioSpeedLabel}
+              </span>
+              <span className="font-mono-tabular text-[var(--text-primary)]">
+                {activeParams.rate.toFixed(2)}x
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.5}
+              max={3.0}
+              step={0.05}
+              value={activeParams.rate}
+              onChange={(e) =>
+                updateVoiceParam('rate', Number(e.target.value))
+              }
+              className="square-slider w-full"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1 text-[var(--text-secondary)]">
+                <Volume2 className="h-3 w-3" />
+                <span>{dict.audioVolumeLabel}</span>
+              </span>
+              <span className="font-mono-tabular text-[var(--text-primary)]">
+                {Math.round(activeParams.volume * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={activeParams.volume}
+              onChange={(e) =>
+                updateVoiceParam('volume', Number(e.target.value))
+              }
+              className="square-slider w-full"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px]">
+              <span className="text-[var(--text-secondary)]">
+                {dict.audioPitchLabel}
+              </span>
+              <span className="font-mono-tabular text-[var(--text-primary)]">
+                {activeParams.pitch.toFixed(2)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.05}
+              value={activeParams.pitch}
+              onChange={(e) =>
+                updateVoiceParam('pitch', Number(e.target.value))
+              }
+              className="square-slider w-full"
+            />
+          </div>
+        </div>
+
+        {/* Reset Buttons */}
+        <div className="grid grid-cols-1 gap-1.5 border-t border-[var(--border-main)] pt-2.5">
+          <button
+            type="button"
+            onClick={resetCurrentVoice}
+            className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+            <span>{dict.audioResetCurrentVoice}</span>
+          </button>
+          <button
+            type="button"
+            onClick={resetAllVoices}
+            className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+            <span>{dict.audioResetAllVoices}</span>
+          </button>
+        </div>
       </div>
-      <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
-        {dict.backupHint}
-      </p>
+    );
+  };
+
+  const renderSettingsBackupTab = () => (
+    <div className="space-y-3">
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={backupBusy !== 'idle'}
+            onClick={onExportBackup}
+            className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-40 whitespace-nowrap"
+          >
+            <Download className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+            <span className="truncate">
+              {backupBusy === 'exporting'
+                ? dict.backupExporting
+                : dict.backupExportAll}
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={backupBusy !== 'idle'}
+            onClick={onImportBackup}
+            className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-40 whitespace-nowrap"
+          >
+            <Upload className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+            <span className="truncate">
+              {backupBusy === 'comparing'
+                ? dict.backupComparing
+                : dict.backupCompareImport}
+            </span>
+          </button>
+        </div>
+        <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+          {dict.backupHint}
+        </p>
+      </div>
+
+      <div className="space-y-2 border-t border-[var(--border-main)] pt-2.5">
+        <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+          {dict.clearWorkspaceSubheading}
+        </div>
+
+        {confirmClearWorkspace ? (
+          <div className="space-y-2 border border-[#DC2626]/60 bg-[#DC2626]/10 p-2">
+            <p className="text-[10px] leading-relaxed text-[var(--text-primary)]">
+              {dict.clearWorkspaceConfirmMsg}
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={clearingWorkspace}
+                onClick={async () => {
+                  setClearingWorkspace(true);
+                  try {
+                    await onClearWorkspace();
+                    setConfirmClearWorkspace(false);
+                  } finally {
+                    setClearingWorkspace(false);
+                  }
+                }}
+                className="flex items-center justify-center gap-1 bg-[#DC2626] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#EF4444] disabled:opacity-40 whitespace-nowrap"
+              >
+                <Trash2 className="h-3 w-3 shrink-0" />
+                <span>{dict.clearWorkspaceConfirmBtn}</span>
+              </button>
+              <button
+                type="button"
+                disabled={clearingWorkspace}
+                onClick={() => setConfirmClearWorkspace(false)}
+                className="border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 whitespace-nowrap"
+              >
+                {dict.cancelBtn}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmClearWorkspace(true)}
+            className="flex w-full items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1.5 text-[11px] font-medium text-[#DC2626] hover:border-[#DC2626] hover:bg-[var(--bg-elevated)] transition-colors whitespace-nowrap"
+          >
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{dict.clearWorkspaceBtn}</span>
+          </button>
+        )}
+
+        <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+          {dict.clearWorkspaceHint}
+        </p>
+      </div>
     </div>
   );
 
@@ -701,6 +1192,37 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <div>
                   <div className="mb-1.5 flex items-center justify-between text-[11px]">
                     <span className="text-[var(--text-secondary)]">
+                      {dict.fontFamilyLabel}
+                    </span>
+                  </div>
+                  <select
+                    aria-label={dict.fontFamilyLabel}
+                    value={settings.fontFamily}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        fontFamily: e.target.value as EditorFontFamily,
+                      })
+                    }
+                    className="w-full cursor-pointer border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    <option value="sans" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                      {dict.fontSans}
+                    </option>
+                    <option value="mono" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                      {dict.fontMono}
+                    </option>
+                    <option value="serif" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                      {dict.fontSerif}
+                    </option>
+                    <option value="meiryo" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                      {dict.fontMeiryo}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                    <span className="text-[var(--text-secondary)]">
                       {dict.fontSizeLabel}
                     </span>
                     <span className="font-mono-tabular text-[var(--text-primary)]">
@@ -763,6 +1285,56 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     className="square-slider w-full"
                   />
                 </div>
+
+                <div className="space-y-3 border-t border-[var(--border-main)] pt-2.5">
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--text-secondary)]">
+                        {dict.categoryFontSizeLabel}
+                      </span>
+                      <span className="font-mono-tabular text-[var(--text-primary)]">
+                        {settings.categoryFontSize ?? 13}PX
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={24}
+                      step={1}
+                      value={settings.categoryFontSize ?? 13}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          categoryFontSize: Number(e.target.value),
+                        })
+                      }
+                      className="square-slider w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--text-secondary)]">
+                        {dict.itemTitleFontSizeLabel}
+                      </span>
+                      <span className="font-mono-tabular text-[var(--text-primary)]">
+                        {settings.itemTitleFontSize ?? 13}PX
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={24}
+                      step={1}
+                      value={settings.itemTitleFontSize ?? 13}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          itemTitleFontSize: Number(e.target.value),
+                        })
+                      }
+                      className="square-slider w-full"
+                    />
+                  </div>
+                </div>
               </div>
             )}
           </>
@@ -774,7 +1346,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             {renderSectionHeader('settings', dict.secSettings, isCollapsed)}
             {!isCollapsed && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-2 border border-[var(--border-main)] bg-[var(--bg-input)]">
+                <div className="grid grid-cols-3 border border-[var(--border-main)] bg-[var(--bg-input)]">
                   <button
                     type="button"
                     onClick={() => setSettingsTab('marks')}
@@ -785,6 +1357,17 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     }`}
                   >
                     {dict.settingsTabMarks}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsTab('audio')}
+                    className={`truncate border-l border-[var(--border-main)] px-1 py-1.5 text-[10px] font-semibold tracking-wider transition-colors whitespace-nowrap ${
+                      settingsTab === 'audio'
+                        ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {dict.settingsTabAudio}
                   </button>
                   <button
                     type="button"
@@ -809,6 +1392,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     }
                   >
                     {renderSettingsMarksTab()}
+                  </div>
+                  <div
+                    aria-hidden={settingsTab !== 'audio'}
+                    className={
+                      settingsTab === 'audio'
+                        ? 'col-start-1 row-start-1'
+                        : 'col-start-1 row-start-1 invisible pointer-events-none select-none'
+                    }
+                  >
+                    {renderSettingsAudioTab()}
                   </div>
                   <div
                     aria-hidden={settingsTab !== 'backup'}

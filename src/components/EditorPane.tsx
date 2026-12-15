@@ -1,7 +1,9 @@
 import React, {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -22,12 +24,15 @@ import {
   ImagePlus,
   List,
   MessageSquare,
+  Pause,
+  Play,
   Plus,
   Printer,
   RemoveFormatting,
   RotateCcw,
   RotateCw,
   Save,
+  Square,
   Trash2,
   Type,
   Upload,
@@ -65,6 +70,8 @@ import {
   isImagePath,
   isSupportedTextFile,
   isVideoPath,
+  looksLikeHtmlContent,
+  stripExtension,
 } from '../lib/markdown';
 import {
   cleanAllText,
@@ -77,6 +84,19 @@ import {
   toggleHiraganaKatakana,
 } from '../lib/textTools';
 import { UiDictionary } from '../lib/i18n';
+import {
+  buildReadableTextFromItem,
+  isLocalEdgeVoiceId,
+  LOCAL_EDGE_VOICE_OPTIONS,
+  pauseLocalEdgeTts,
+  playLocalEdgeTtsQueue,
+  resolveVoiceParams,
+  resumeLocalEdgeTts,
+  splitTextChunksWithOffsets,
+  stopLocalEdgeTts,
+  TtsVoiceOption,
+  updateLocalEdgeTtsVolume,
+} from '../lib/localEdgeTts';
 
 export interface EditorPaneHandle {
   insertDivider: (divider: string) => void;
@@ -87,6 +107,7 @@ export interface EditorPaneHandle {
   replaceAll: (findQuery: string, replaceWith: string) => number;
   undo: () => void;
   redo: () => void;
+  stopSpeech: () => void;
 }
 
 interface EditorPaneProps {
@@ -95,6 +116,8 @@ interface EditorPaneProps {
   categoryMedia: MediaAsset[];
   viewMode: EditorViewMode;
   settings: EditorSettings;
+  ttsVoices: TtsVoiceOption[];
+  onCheckLocalEdge?: () => Promise<boolean>;
   activeItemMark: MarkId | null;
   visualMarks: VisualTextMark[];
   onSetItemMark: (item: WorkspaceItem, markId: MarkId | null) => void;
@@ -138,6 +161,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       categoryMedia,
       viewMode,
       settings,
+      ttsVoices,
+      onCheckLocalEdge,
       activeItemMark,
       visualMarks,
       onSetItemMark,
@@ -165,6 +190,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
   ) => {
     const bodyEditorRef = useRef<VisualTextEditorHandle | null>(null);
     const previewScrollRef = useRef<HTMLDivElement | null>(null);
+    const previewContentRef = useRef<HTMLDivElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const markMenuRef = useRef<HTMLDivElement | null>(null);
     const dragCounterRef = useRef(0);
@@ -178,6 +204,35 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       index: number;
     }>({ itemId: null, stack: [], index: -1 });
     const searchCursorRef = useRef<number>(0);
+
+    const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
+    const activeTextRef = useRef<string>('');
+    const resumeOffsetRef = useRef<number>(0);
+    const speechGenRef = useRef<number>(0);
+    const isSpeakingRef = useRef<boolean>(false);
+    const isPausedRef = useRef<boolean>(false);
+    const voiceSwitchedWhilePausedRef = useRef<boolean>(false);
+    const prevViewModeRef = useRef<EditorViewMode>(viewMode);
+
+    const activeVoiceId =
+      settings.speechVoice ||
+      ttsVoices[0]?.id ||
+      LOCAL_EDGE_VOICE_OPTIONS[0].id;
+    const activeVoiceOpt = ttsVoices.find((v) => v.id === activeVoiceId);
+    const activeVoiceParams = resolveVoiceParams(
+      activeVoiceId,
+      settings.voiceRates,
+      settings.voicePitches,
+      settings.voiceVolumes,
+      activeVoiceOpt?.label
+    );
+
+    const activeVoiceIdRef = useRef(activeVoiceId);
+    activeVoiceIdRef.current = activeVoiceId;
+    const activeVoiceParamsRef = useRef(activeVoiceParams);
+    activeVoiceParamsRef.current = activeVoiceParams;
+    const ttsVoicesRef = useRef(ttsVoices);
+    ttsVoicesRef.current = ttsVoices;
 
     const [dragMode, setDragMode] = useState<'none' | 'media' | 'text' | 'both'>(
       'none'
@@ -221,23 +276,36 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         onHistoryChange(false, false);
         return;
       }
-      if (historyRef.current.itemId !== item.id) {
-        historyRef.current = {
-          itemId: item.id,
-          stack: [{ body: item.body, marks: visualMarksRef.current }],
-          index: 0,
-        };
-        searchCursorRef.current = 0;
-        setMarkMenuOpen(false);
-        setConfirmDeleteMediaPath(null);
-        setSelectionInfo({
-          hasSelection: false,
-          activeBold: false,
-          activeLarge: false,
-        });
-        onHistoryChange(false, false);
+      const prevItemId = historyRef.current.itemId;
+      if (prevItemId !== item.id) {
+        const sameCategory =
+          Boolean(prevItemId) &&
+          prevItemId!.startsWith(`${item.categoryName}/`);
+        const topEntry = historyRef.current.stack[historyRef.current.index];
+        const sameBodyWithHistory =
+          sameCategory &&
+          historyRef.current.stack.length > 1 &&
+          topEntry?.body === item.body;
+        if (sameBodyWithHistory) {
+          historyRef.current.itemId = item.id;
+        } else {
+          historyRef.current = {
+            itemId: item.id,
+            stack: [{ body: item.body, marks: visualMarksRef.current }],
+            index: 0,
+          };
+          searchCursorRef.current = 0;
+          setMarkMenuOpen(false);
+          setConfirmDeleteMediaPath(null);
+          setSelectionInfo({
+            hasSelection: false,
+            activeBold: false,
+            activeLarge: false,
+          });
+          onHistoryChange(false, false);
+        }
       }
-    }, [item?.id, item?.body, onHistoryChange]);
+    }, [item?.id, item?.categoryName, item?.body, onHistoryChange]);
 
     const pushHistoryAndApply = (
       nextBody: string,
@@ -314,6 +382,247 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       onUpdateVisualMarks(item, restored.marks);
       onStatusNotify('REDO');
     };
+
+    const stopAllSpeech = useCallback(() => {
+      speechGenRef.current += 1;
+      stopLocalEdgeTts();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      isSpeakingRef.current = false;
+      isPausedRef.current = false;
+      voiceSwitchedWhilePausedRef.current = false;
+      setSpeechState('idle');
+    }, []);
+
+    const speakFromOffset = useCallback(
+      async (offset: number, explicitText?: string) => {
+        const fullText = explicitText ?? activeTextRef.current;
+        if (!fullText || offset >= fullText.length) {
+          stopAllSpeech();
+          return;
+        }
+        activeTextRef.current = fullText;
+        const slice = fullText.slice(offset);
+        if (!slice.trim()) {
+          stopAllSpeech();
+          return;
+        }
+
+        speechGenRef.current += 1;
+        const myGen = speechGenRef.current;
+        stopLocalEdgeTts();
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+
+        const voiceId = activeVoiceIdRef.current;
+        const voiceOpt = ttsVoicesRef.current.find((v) => v.id === voiceId);
+        const params = activeVoiceParamsRef.current;
+
+        resumeOffsetRef.current = offset;
+        isSpeakingRef.current = true;
+        isPausedRef.current = false;
+        voiceSwitchedWhilePausedRef.current = false;
+        setSpeechState('playing');
+
+        if (isLocalEdgeVoiceId(voiceId)) {
+          void playLocalEdgeTtsQueue({
+            text: slice,
+            voiceId,
+            speed: params.rate,
+            pitch: params.pitch,
+            volume: params.volume,
+            baseOffset: offset,
+            onChunkStart: (startOff) => {
+              if (speechGenRef.current !== myGen) return;
+              resumeOffsetRef.current = startOff;
+            },
+            onChunkEnd: (endOff) => {
+              if (speechGenRef.current !== myGen) return;
+              resumeOffsetRef.current = endOff;
+            },
+            onComplete: () => {
+              if (speechGenRef.current !== myGen) return;
+              isSpeakingRef.current = false;
+              isPausedRef.current = false;
+              resumeOffsetRef.current = 0;
+              setSpeechState('idle');
+            },
+            onError: () => {
+              if (speechGenRef.current !== myGen) return;
+              isSpeakingRef.current = false;
+              isPausedRef.current = false;
+              setSpeechState('idle');
+              onStatusNotify(dict.speechLocalUnreachableNotice);
+              void onCheckLocalEdge?.();
+            },
+          });
+          return;
+        }
+
+        if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+          stopAllSpeech();
+          return;
+        }
+
+        const chunks = splitTextChunksWithOffsets(slice);
+        if (chunks.length === 0) {
+          stopAllSpeech();
+          return;
+        }
+
+        const speakChunkAt = (idx: number) => {
+          if (speechGenRef.current !== myGen) return;
+          if (idx >= chunks.length) {
+            isSpeakingRef.current = false;
+            isPausedRef.current = false;
+            resumeOffsetRef.current = 0;
+            setSpeechState('idle');
+            return;
+          }
+
+          const chunk = chunks[idx];
+          const utter = new SpeechSynthesisUtterance(chunk.text);
+          const browserVoices = window.speechSynthesis.getVoices();
+          const matched = browserVoices.find(
+            (v) =>
+              `browser:${v.voiceURI || v.name}` === voiceId ||
+              v.name === voiceOpt?.voiceName
+          );
+          if (matched) {
+            utter.voice = matched;
+          }
+          utter.lang = matched?.lang || 'ja-JP';
+          utter.rate = params.rate;
+          utter.pitch = params.pitch;
+          utter.volume = params.volume;
+
+          utter.onboundary = (ev) => {
+            if (speechGenRef.current !== myGen) return;
+            const charIdx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
+            resumeOffsetRef.current = offset + chunk.startOffset + charIdx;
+          };
+          utter.onend = () => {
+            if (speechGenRef.current !== myGen) return;
+            resumeOffsetRef.current = offset + chunk.endOffset;
+            speakChunkAt(idx + 1);
+          };
+          utter.onerror = () => {
+            if (speechGenRef.current !== myGen) return;
+            isSpeakingRef.current = false;
+            isPausedRef.current = false;
+            setSpeechState('idle');
+          };
+
+          window.speechSynthesis.speak(utter);
+        };
+
+        speakChunkAt(0);
+      },
+      [dict.speechLocalUnreachableNotice, onCheckLocalEdge, onStatusNotify, stopAllSpeech]
+    );
+
+    const togglePauseSpeech = useCallback(async () => {
+      if (!isSpeakingRef.current) return;
+      const voiceId = activeVoiceIdRef.current;
+
+      if (isPausedRef.current) {
+        if (voiceSwitchedWhilePausedRef.current || !isLocalEdgeVoiceId(voiceId)) {
+          await speakFromOffset(resumeOffsetRef.current);
+        } else {
+          await resumeLocalEdgeTts();
+          if (!isSpeakingRef.current) return;
+          isPausedRef.current = false;
+          setSpeechState('playing');
+        }
+      } else {
+        if (isLocalEdgeVoiceId(voiceId)) {
+          await pauseLocalEdgeTts();
+          if (!isSpeakingRef.current) return;
+          isPausedRef.current = true;
+          setSpeechState('paused');
+        } else {
+          speechGenRef.current += 1;
+          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
+          isSpeakingRef.current = true;
+          isPausedRef.current = true;
+          setSpeechState('paused');
+        }
+      }
+    }, [speakFromOffset]);
+
+    // Relay playback cleanly if voice changes mid-speech
+    const prevVoiceIdRef = useRef(activeVoiceId);
+    useEffect(() => {
+      if (prevVoiceIdRef.current === activeVoiceId) return;
+      prevVoiceIdRef.current = activeVoiceId;
+      if (isSpeakingRef.current && !isPausedRef.current) {
+        void speakFromOffset(resumeOffsetRef.current);
+      } else if (isSpeakingRef.current && isPausedRef.current) {
+        voiceSwitchedWhilePausedRef.current = true;
+        speechGenRef.current += 1;
+        stopLocalEdgeTts();
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+      }
+    }, [activeVoiceId, speakFromOffset]);
+
+    // Real-time volume update during Local Edge-TTS playback
+    useEffect(() => {
+      if (isSpeakingRef.current && isLocalEdgeVoiceId(activeVoiceId)) {
+        updateLocalEdgeTtsVolume(activeVoiceParams.volume);
+      }
+    }, [activeVoiceId, activeVoiceParams.volume]);
+
+    // Stop speech when switching notes, entering edit-only mode, or unmounting
+    useEffect(() => {
+      stopAllSpeech();
+      resumeOffsetRef.current = 0;
+      activeTextRef.current = '';
+    }, [item?.id, stopAllSpeech]);
+
+    useEffect(() => {
+      if (prevViewModeRef.current !== 'edit' && viewMode === 'edit') {
+        stopAllSpeech();
+      }
+      prevViewModeRef.current = viewMode;
+    }, [viewMode, stopAllSpeech]);
+
+    useEffect(() => {
+      return () => {
+        stopAllSpeech();
+      };
+    }, [stopAllSpeech]);
+
+    // Spacebar pause / resume when not typing in inputs/editor
+    useEffect(() => {
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.code !== 'Space' && e.key !== ' ') return;
+        if (!isSpeakingRef.current) return;
+        const active = document.activeElement as HTMLElement | null;
+        if (active) {
+          const tag = active.tagName;
+          if (
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            active.isContentEditable
+          ) {
+            return;
+          }
+        }
+        if (document.querySelector('[role="dialog"]')) return;
+        e.preventDefault();
+        void togglePauseSpeech();
+      };
+      window.addEventListener('keydown', handleKeyDown, { capture: true });
+      return () =>
+        window.removeEventListener('keydown', handleKeyDown, { capture: true });
+    }, [togglePauseSpeech]);
 
     useImperativeHandle(ref, () => ({
       insertDivider(divider: string) {
@@ -416,6 +725,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       redo() {
         performRedo();
       },
+
+      stopSpeech() {
+        stopAllSpeech();
+      },
     }));
 
     const hasFileTransfer = (e: React.DragEvent): boolean =>
@@ -448,14 +761,29 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     const writingDirection = settings.writingDirection ?? 'horizontal';
     const isVertical = writingDirection === 'vertical';
+    const isHtmlPreviewForItem = Boolean(
+      item &&
+        (item.extension === 'html' ||
+          ((item.extension === 'txt' || item.extension === 'md') &&
+            looksLikeHtmlContent(item.body)))
+    );
+
+    useLayoutEffect(() => {
+      const el = previewScrollRef.current;
+      if (!el) return;
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }, [item?.id, isVertical, viewMode, isHtmlPreviewForItem]);
+
     const {
       state: previewScrollState,
       jumpToStart: jumpPreviewToStart,
       jumpToEnd: jumpPreviewToEnd,
-    } = useScrollEdgeState(previewScrollRef, isVertical, [
+    } = useScrollEdgeState(previewScrollRef, isVertical && !isHtmlPreviewForItem, [
       item?.id,
       item?.body,
       viewMode,
+      isHtmlPreviewForItem,
       settings.fontSize,
       settings.fontWeight,
       settings.lineHeight,
@@ -773,7 +1101,104 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         ? 'font-mono-tabular'
         : settings.fontFamily === 'serif'
         ? 'font-serif-jp'
+        : settings.fontFamily === 'meiryo'
+        ? 'font-meiryo'
         : '';
+    const isHtmlPreview =
+      item.extension === 'html' ||
+      ((item.extension === 'txt' || item.extension === 'md') &&
+        looksLikeHtmlContent(item.body));
+
+    const handleStartOrTogglePlay = () => {
+      if (isSpeakingRef.current) {
+        void togglePauseSpeech();
+        return;
+      }
+      let readable = '';
+      if (!isHtmlPreview && previewContentRef.current) {
+        try {
+          const fullRange = document.createRange();
+          fullRange.selectNodeContents(previewContentRef.current);
+          readable = fullRange.toString();
+        } catch {
+          readable = '';
+        }
+      }
+      if (!readable.trim()) {
+        readable = buildReadableTextFromItem(item.body, item.extension);
+      }
+      if (!readable.trim()) return;
+      void speakFromOffset(0, readable);
+    };
+
+    const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isHtmlPreview) return;
+      const sel = window.getSelection();
+      if (sel && sel.toString().trim().length > 0) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'a, button, input, select, textarea, video, audio, summary, label'
+        )
+      ) {
+        return;
+      }
+      if (isSpeakingRef.current) {
+        stopAllSpeech();
+        return;
+      }
+
+      const container = previewContentRef.current;
+      if (!container) return;
+
+      let startNode: Node | null = null;
+      let startOffset = 0;
+
+      if (typeof document.caretRangeFromPoint === 'function') {
+        const range = document.caretRangeFromPoint(e.clientX, e.clientY);
+        if (range) {
+          startNode = range.startContainer;
+          startOffset = range.startOffset;
+        }
+      } else {
+        const docWithPos = document as unknown as {
+          caretPositionFromPoint?: (
+            x: number,
+            y: number
+          ) => { offsetNode: Node; offset: number } | null;
+        };
+        if (typeof docWithPos.caretPositionFromPoint === 'function') {
+          const pos = docWithPos.caretPositionFromPoint(e.clientX, e.clientY);
+          if (pos) {
+            startNode = pos.offsetNode;
+            startOffset = pos.offset;
+          }
+        }
+      }
+
+      if (!startNode || !container.contains(startNode)) return;
+
+      try {
+        const fullRange = document.createRange();
+        fullRange.selectNodeContents(container);
+        const fullText = fullRange.toString();
+
+        const preRange = document.createRange();
+        preRange.setStart(container, 0);
+        preRange.setEnd(startNode, startOffset);
+        const clickOffset = preRange.toString().length;
+
+        if (fullText.slice(clickOffset).trim().length === 0) return;
+        void speakFromOffset(clickOffset, fullText);
+      } catch {
+        const readable = buildReadableTextFromItem(item.body, item.extension);
+        if (readable) {
+          void speakFromOffset(0, readable);
+        }
+      }
+    };
 
     return (
       <main
@@ -828,6 +1253,15 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
               aria-label={dict.titleAria}
               value={item.title}
               onChange={(e) => onUpdateDraft({ title: e.target.value })}
+              onBlur={() => {
+                if (!item.title.trim()) {
+                  const fallback =
+                    item.extension === 'html'
+                      ? stripExtension(item.fileName) || '無題'
+                      : '無題';
+                  onUpdateDraft({ title: fallback });
+                }
+              }}
               placeholder={dict.titlePlaceholder}
               className="min-w-0 flex-1 border border-transparent bg-transparent px-1.5 py-1 text-xs font-semibold text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--border-main)] focus:bg-[var(--bg-input)] focus:outline-none"
             />
@@ -840,6 +1274,76 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* Speech Playback + Voice Relay Selector */}
+            <div className="flex h-7 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleStartOrTogglePlay();
+                }}
+                disabled={!item.body.trim()}
+                title={
+                  speechState === 'playing'
+                    ? dict.speechPauseTitle
+                    : speechState === 'paused'
+                    ? dict.speechResumeTitle
+                    : dict.speechPlayTitle
+                }
+                className={`flex h-full items-center gap-1 px-2 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-35 ${
+                  speechState === 'playing'
+                    ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                    : speechState === 'paused'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--accent)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {speechState === 'playing' ? (
+                  <Pause className="h-3.5 w-3.5" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {speechState === 'playing'
+                    ? dict.speechPauseBtn
+                    : speechState === 'paused'
+                    ? dict.speechResumeBtn
+                    : dict.speechPlayBtn}
+                </span>
+              </button>
+              {speechState !== 'idle' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    stopAllSpeech();
+                  }}
+                  title={dict.speechStopTitle}
+                  className="flex h-full items-center border-l border-[var(--border-main)] px-1.5 text-[11px] text-[#DC2626] hover:bg-[var(--bg-hover)]"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              )}
+              <select
+                aria-label={dict.speechVoiceSelectAria}
+                value={activeVoiceId}
+                onChange={(e) =>
+                  onUpdateSettings({ speechVoice: e.target.value })
+                }
+                className="h-full max-w-[110px] cursor-pointer truncate border-l border-[var(--border-main)] bg-transparent px-1.5 text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
+              >
+                {ttsVoices.map((v) => (
+                  <option
+                    key={v.id}
+                    value={v.id}
+                    className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                  >
+                    {v.shortLabel || v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Undo / Redo Buttons */}
             <div className="flex h-7 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
               <button
@@ -1193,6 +1697,15 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 aria-label={dict.titleAria}
                 value={item.title}
                 onChange={(e) => onUpdateDraft({ title: e.target.value })}
+                onBlur={() => {
+                  if (!item.title.trim()) {
+                    const fallback =
+                      item.extension === 'html'
+                        ? stripExtension(item.fileName) || '無題'
+                        : '無題';
+                    onUpdateDraft({ title: fallback });
+                  }
+                }}
                 placeholder={dict.titlePlaceholder}
                 style={{
                   fontSize: `${Math.max(18, settings.fontSize + 5)}px`,
@@ -1243,8 +1756,25 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 <div className="relative flex-1 min-w-0 overflow-hidden">
                   <div
                     ref={previewScrollRef}
+                    style={{
+                      writingMode:
+                        isVertical && !isHtmlPreview
+                          ? 'vertical-rl'
+                          : 'horizontal-tb',
+                      textOrientation:
+                        isVertical && !isHtmlPreview ? 'mixed' : undefined,
+                    }}
+                    onScroll={(e) => {
+                      if (
+                        !isHtmlPreview &&
+                        isVertical &&
+                        e.currentTarget.scrollTop !== 0
+                      ) {
+                        e.currentTarget.scrollTop = 0;
+                      }
+                    }}
                     onWheel={(e) => {
-                      if (!isVertical || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                      if (isHtmlPreview || !isVertical || e.ctrlKey || e.metaKey || e.shiftKey) return;
                       if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
                         const el = e.currentTarget;
                         if (el.scrollWidth > el.clientWidth) {
@@ -1253,44 +1783,60 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                         }
                       }
                     }}
-                    className={`h-full w-full p-6 ${
-                      isVertical
-                        ? 'overflow-x-auto overflow-y-hidden'
-                        : 'overflow-y-auto overflow-x-hidden'
+                    className={`h-full w-full ${
+                      isHtmlPreview
+                        ? 'overflow-hidden p-0'
+                        : isVertical
+                        ? 'overflow-x-auto overflow-y-hidden p-6'
+                        : 'overflow-y-auto overflow-x-hidden p-6'
                     } ${
                       isWhiteboard
                         ? 'bg-[#FFFFFF] text-[#000000]'
-                        : 'bg-[var(--bg-panel)] text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-preview)] text-[var(--text-primary)]'
                     }`}
                   >
-                    <MarkdownPreview
-                      content={item.body}
-                      extension={item.extension}
-                      categoryName={item.categoryName}
-                      whiteboardMode={isWhiteboard}
-                      fontSize={settings.fontSize}
-                      fontWeight={settings.fontWeight ?? 400}
-                      lineHeight={settings.lineHeight}
-                      fontFamily={settings.fontFamily}
-                      writingDirection={writingDirection}
-                      visualMarks={visualMarks}
-                      dict={dict}
-                      resolveMediaUrl={resolveMediaUrl}
-                      onToggleChecklistLine={handleToggleChecklistLine}
-                      onExpandMedia={(src, kind, caption) =>
-                        setLightbox({ src, kind, caption })
+                    <div
+                      ref={previewContentRef}
+                      onClick={handlePreviewClick}
+                      className={
+                        isHtmlPreview
+                          ? 'h-full w-full'
+                          : isVertical
+                          ? 'h-full cursor-pointer'
+                          : 'cursor-pointer'
                       }
-                    />
+                    >
+                      <MarkdownPreview
+                        content={item.body}
+                        extension={item.extension}
+                        categoryName={item.categoryName}
+                        whiteboardMode={isWhiteboard}
+                        fontSize={settings.fontSize}
+                        fontWeight={settings.fontWeight ?? 400}
+                        lineHeight={settings.lineHeight}
+                        fontFamily={settings.fontFamily}
+                        writingDirection={writingDirection}
+                        visualMarks={visualMarks}
+                        dict={dict}
+                        resolveMediaUrl={resolveMediaUrl}
+                        onToggleChecklistLine={handleToggleChecklistLine}
+                        onExpandMedia={(src, kind, caption) =>
+                          setLightbox({ src, kind, caption })
+                        }
+                      />
+                    </div>
                   </div>
-                  <ScrollJumpButtons
-                    isVertical={isVertical}
-                    isWhiteboard={isWhiteboard}
-                    state={previewScrollState}
-                    onJumpStart={jumpPreviewToStart}
-                    onJumpEnd={jumpPreviewToEnd}
-                    startTitle={dict.jumpToStartTitle}
-                    endTitle={dict.jumpToEndTitle}
-                  />
+                  {!isHtmlPreview && (
+                    <ScrollJumpButtons
+                      isVertical={isVertical}
+                      isWhiteboard={isWhiteboard}
+                      state={previewScrollState}
+                      onJumpStart={jumpPreviewToStart}
+                      onJumpEnd={jumpPreviewToEnd}
+                      startTitle={dict.jumpToStartTitle}
+                      endTitle={dict.jumpToEndTitle}
+                    />
+                  )}
                 </div>
               )}
             </div>

@@ -10,6 +10,7 @@ export function getExtension(fileName: string): SupportedExtension | null {
   if (lower.endsWith('.md')) return 'md';
   if (lower.endsWith('.txt')) return 'txt';
   if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
   return null;
 }
 
@@ -35,7 +36,7 @@ export async function readTextFileSmart(file: File): Promise<string> {
 }
 
 export function stripExtension(fileName: string): string {
-  return fileName.replace(/\.(md|txt|json)$/i, '');
+  return fileName.replace(/\.(md|txt|json|html|htm)$/i, '');
 }
 
 export function sanitizeFileName(name: string, ext: SupportedExtension): string {
@@ -46,6 +47,20 @@ export function sanitizeFileName(name: string, ext: SupportedExtension): string 
   const base = cleaned || `untitled_${Date.now()}`;
   const withoutExt = stripExtension(base);
   return `${withoutExt}.${ext}`;
+}
+
+export function sanitizeHtmlFileName(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ');
+  const base = cleaned || `untitled_${Date.now()}`;
+  const withoutExt = stripExtension(base);
+  return `${withoutExt}.html`;
+}
+
+export function hasHtmlTitleTag(rawHtml: string): boolean {
+  return /<title\b[^>]*>[\s\S]*?<\/title\s*>/i.test(rawHtml);
 }
 
 export function formatTimestampPrefix(date = new Date()): string {
@@ -80,6 +95,52 @@ function normalizeStatus(raw: string | undefined): ItemStatus {
   return '未着手';
 }
 
+export function looksLikeHtmlContent(text: string): boolean {
+  const withoutCode = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .trim();
+  if (!withoutCode || !withoutCode.includes('<')) return false;
+
+  if (/^\s*<!doctype\s+html/i.test(withoutCode)) return true;
+  if (/<\s*(html|head|body|style)\b[^>]*>/i.test(withoutCode)) return true;
+
+  const pairedHtmlTagRegex =
+    /<\s*(div|p|span|section|article|main|header|footer|nav|aside|h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|th|td|blockquote|pre|code|figure|figcaption|a|strong|em|b|i|u|s|small|mark|dl|dt|dd|form|fieldset|legend|label|button|select|option|textarea|details|summary|svg)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/i;
+  if (pairedHtmlTagRegex.test(withoutCode)) return true;
+
+  if (/<\s*img\b[^>]*\bsrc\s*=/i.test(withoutCode)) return true;
+  return false;
+}
+
+export function sanitizeHtmlForPreview(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[^>]*>/gi, '')
+    .replace(/<(object|embed|applet)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(object|embed|applet)\b[^>]*\/?>/gi, '')
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /(\s(?:href|src|action|formaction|poster)\s*=\s*["']?)\s*(?:javascript|vbscript):/gi,
+      '$1#'
+    );
+}
+
+function stripHtmlForSummary(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 export function extractPreviewText(
   body: string,
   extension: SupportedExtension
@@ -99,6 +160,16 @@ export function extractPreviewText(
     } catch {
       // Fallback to plain line scan
     }
+  }
+
+  if (extension === 'html' || looksLikeHtmlContent(body)) {
+    const plain = stripHtmlForSummary(body)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .slice(0, 2)
+      .join(' ');
+    return plain || 'HTMLドキュメント';
   }
 
   const lines = body
@@ -184,6 +255,21 @@ export function parseFileContent(
       status = normalizeStatus(txtHeaderMatch[2]);
       body = txtHeaderMatch[3];
     }
+  } else if (extension === 'html') {
+    const titleTagMatch = rawContent.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
+    if (titleTagMatch) {
+      const extracted = titleTagMatch[1]
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/&amp;/gi, '&')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (extracted) {
+        title = extracted;
+      }
+    }
   }
 
   return {
@@ -210,6 +296,20 @@ export function serializeFileContent(
 
   if (extension === 'md') {
     return `---\ntitle: ${safeTitle}\nstatus: ${status}\nupdated: ${isoDate}\n---\n\n${body}`;
+  }
+
+  if (extension === 'html') {
+    if (hasHtmlTitleTag(body)) {
+      const escapedTitle = safeTitle
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return body.replace(
+        /(<title\b[^>]*>)[\s\S]*?(<\/title\s*>)/i,
+        `$1${escapedTitle}$2`
+      );
+    }
+    return body;
   }
 
   if (extension === 'json') {

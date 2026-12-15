@@ -1,6 +1,6 @@
 export type ItemStatus = '未着手' | '作業中' | '完了';
 
-export type SupportedExtension = 'md' | 'txt' | 'json';
+export type SupportedExtension = 'md' | 'txt' | 'json' | 'html';
 
 export type SortOption = 'manual' | 'updated_desc' | 'title_asc' | 'status_order';
 
@@ -14,7 +14,7 @@ export type AppTheme = 'black' | 'gray' | 'mono';
 
 export type AppLanguage = 'ja' | 'en';
 
-export type EditorFontFamily = 'mono' | 'sans' | 'serif';
+export type EditorFontFamily = 'mono' | 'sans' | 'serif' | 'meiryo';
 
 export type WritingDirection = 'horizontal' | 'vertical';
 
@@ -47,10 +47,17 @@ export interface EditorSettings {
   fontWeight: number;
   lineHeight: number;
   fontFamily: EditorFontFamily;
+  categoryFontSize?: number;
+  itemTitleFontSize?: number;
   writingDirection?: WritingDirection;
   showControlPanel: boolean;
   markColors?: Partial<Record<MarkId, string>>;
   markMono?: Partial<Record<MarkId, boolean>>;
+  monoMarkColor?: string;
+  speechVoice?: string;
+  voiceRates?: Record<string, number>;
+  voicePitches?: Record<string, number>;
+  voiceVolumes?: Record<string, number>;
 }
 
 export interface CategoryEntry {

@@ -54,16 +54,17 @@ export function getMarkLabel(id: MarkId, lang: AppLanguage): string {
 
 export function resolveMarkStyle(
   id: MarkId,
-  settings: Pick<EditorSettings, 'markColors' | 'markMono'>
+  settings: Pick<EditorSettings, 'markColors' | 'markMono' | 'monoMarkColor'>
 ): { color: string; isMono: boolean; isCustomized: boolean } {
   const def = getMarkDef(id);
   const defaultColor = def?.defaultColor ?? '#64748B';
   const isMono = Boolean(settings.markMono?.[id]);
   const customColor = settings.markColors?.[id];
+  const monoColor = settings.monoMarkColor?.trim() || '';
   const activeColor = customColor || defaultColor;
   const isCustomized = isMono || Boolean(customColor && customColor !== defaultColor);
   return {
-    color: isMono ? 'var(--text-primary)' : activeColor,
+    color: isMono ? monoColor || 'var(--text-primary)' : activeColor,
     isMono,
     isCustomized,
   };

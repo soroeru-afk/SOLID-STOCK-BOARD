@@ -269,6 +269,7 @@ export const VisualTextEditor = forwardRef<
     const composingRef = useRef(false);
     const domSigRef = useRef<string>('');
     const prevItemIdRef = useRef<string>(itemId);
+    const prevIsVerticalRef = useRef<boolean>(isVertical);
     const pendingSelectionRef = useRef<{
       start: number;
       end: number;
@@ -348,9 +349,13 @@ export const VisualTextEditor = forwardRef<
           return;
         }
 
-        const prevScrollTop = itemSwitched ? 0 : el.scrollTop;
-        const prevScrollLeft = itemSwitched ? 0 : el.scrollLeft;
+        const directionSwitched = prevIsVerticalRef.current !== isVertical;
+        const prevScrollTop =
+          itemSwitched || directionSwitched || isVertical ? 0 : el.scrollTop;
+        const prevScrollLeft =
+          itemSwitched || directionSwitched ? 0 : el.scrollLeft;
         prevItemIdRef.current = itemId;
+        prevIsVerticalRef.current = isVertical;
 
         const frag = document.createDocumentFragment();
         const segments = buildVisualSegments(value, marks);
@@ -411,7 +416,17 @@ export const VisualTextEditor = forwardRef<
 
     useLayoutEffect(() => {
       syncDom(false);
-    }, [syncDom]);
+      const el = editableRef.current;
+      if (!el) return;
+      if (prevIsVerticalRef.current !== isVertical) {
+        prevIsVerticalRef.current = isVertical;
+        el.scrollTop = 0;
+        el.scrollLeft = 0;
+        requestAnimationFrame(measureScroll);
+      } else if (isVertical && el.scrollTop !== 0) {
+        el.scrollTop = 0;
+      }
+    }, [syncDom, isVertical, measureScroll]);
 
     useEffect(() => {
       const handleSelectionChange = () => {
@@ -614,6 +629,11 @@ export const VisualTextEditor = forwardRef<
           spellCheck={false}
           suppressContentEditableWarning
           onInput={handleInput}
+          onScroll={(e) => {
+            if (isVertical && e.currentTarget.scrollTop !== 0) {
+              e.currentTarget.scrollTop = 0;
+            }
+          }}
           onWheel={handleWheel}
           onCompositionStart={() => {
             composingRef.current = true;

@@ -10,6 +10,8 @@ import {
   detectStandaloneMediaUrl,
   extractYouTubeId,
   isVideoPath,
+  looksLikeHtmlContent,
+  sanitizeHtmlForPreview,
 } from '../lib/markdown';
 import { buildVisualSegments } from '../lib/visualMarks';
 import { UiDictionary } from '../lib/i18n';
@@ -380,6 +382,8 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       ? 'font-mono-tabular'
       : fontFamily === 'serif'
       ? 'font-serif-jp'
+      : fontFamily === 'meiryo'
+      ? 'font-meiryo'
       : '';
   const bodyColor = whiteboardMode ? 'text-[#111827]' : 'text-[var(--text-primary)]';
   const mutedColor = whiteboardMode ? 'text-[#64748B]' : 'text-[var(--text-muted)]';
@@ -396,6 +400,86 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     textOrientation: isVertical ? 'mixed' : undefined,
   };
 
+  const shouldRenderAsHtml =
+    extension === 'html' ||
+    ((extension === 'txt' || extension === 'md') && looksLikeHtmlContent(content));
+
+  if (shouldRenderAsHtml) {
+    if (!content.trim()) {
+      return (
+        <div className="p-6">
+          <p className={`text-sm ${mutedColor}`} style={textStyle}>
+            HTMLを入力すると、ここにプレビューが表示されます。
+          </p>
+        </div>
+      );
+    }
+
+    const sanitized = sanitizeHtmlForPreview(content);
+    const resolvedFontFamily =
+      fontFamily === 'mono'
+        ? "'IBM Plex Mono', 'Noto Sans JP', ui-monospace, monospace"
+        : fontFamily === 'serif'
+        ? "'Noto Serif JP', Georgia, serif"
+        : fontFamily === 'meiryo'
+        ? "'Meiryo', 'メイリオ', 'Hiragino Kaku Gothic ProN', sans-serif"
+        : "'Plus Jakarta Sans', 'Noto Sans JP', system-ui, sans-serif";
+
+    const baseBg = whiteboardMode ? '#FFFFFF' : '#0F1216';
+    const baseText = whiteboardMode ? '#111827' : '#ECEFF4';
+    const baseMuted = whiteboardMode ? '#64748B' : '#A3ACB9';
+    const baseBorder = whiteboardMode ? '#CBD5E1' : '#2E3440';
+    const baseCodeBg = whiteboardMode ? '#F1F5F9' : '#1B202A';
+
+    const baseStyleTag = `<style id="ssb-preview-base">
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: ${baseBg};
+        color: ${baseText};
+        font-family: ${resolvedFontFamily};
+        font-size: ${fontSize}px;
+        font-weight: ${fontWeight};
+        line-height: ${lineHeight};
+        ${isVertical ? 'writing-mode: vertical-rl; text-orientation: mixed;' : ''}
+      }
+      body {
+        padding: 24px;
+        box-sizing: border-box;
+        word-break: break-word;
+      }
+      img, video, svg { max-width: 100%; height: auto; }
+      table { border-collapse: collapse; max-width: 100%; }
+      th, td { border: 1px solid ${baseBorder}; padding: 6px 10px; }
+      pre, code { background: ${baseCodeBg}; padding: 2px 5px; }
+      pre { padding: 12px; overflow-x: auto; }
+      blockquote { border-left: 3px solid ${baseBorder}; margin: 12px 0; padding: 6px 14px; color: ${baseMuted}; }
+      hr { border: 0; border-top: 1px solid ${baseBorder}; margin: 16px 0; }
+      a { color: #D97706; }
+    </style>`;
+
+    let srcDoc: string;
+    if (/<head\b[^>]*>/i.test(sanitized)) {
+      srcDoc = sanitized.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseStyleTag}`);
+    } else if (/<html\b[^>]*>/i.test(sanitized)) {
+      srcDoc = sanitized.replace(
+        /<html\b[^>]*>/i,
+        (m) => `${m}\n<head><meta charset="utf-8" />${baseStyleTag}</head>`
+      );
+    } else {
+      srcDoc = `<!DOCTYPE html><html><head><meta charset="utf-8" />${baseStyleTag}</head><body>${sanitized}</body></html>`;
+    }
+
+    return (
+      <iframe
+        title="HTML Preview"
+        sandbox=""
+        srcDoc={srcDoc}
+        className="block h-full w-full border-0"
+      />
+    );
+  }
+
   if (extension === 'json') {
     let formatted = content;
     let valid = true;
@@ -411,7 +495,13 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
             JSON構文が未完成のため、編集中の生テキストを表示しています。
           </div>
         )}
-        <pre className={`overflow-x-auto border p-4 font-mono-tabular text-[0.9em] ${codeBoxClass}`}>
+        <pre
+          className={`border p-4 font-mono-tabular text-[0.9em] ${
+            isVertical
+              ? 'whitespace-pre-wrap break-words'
+              : 'overflow-x-auto'
+          } ${codeBoxClass}`}
+        >
           {formatted}
         </pre>
       </div>
@@ -587,7 +677,13 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
               {lang}
             </div>
           )}
-          <pre className="overflow-x-auto p-3.5 font-mono-tabular text-[0.88em] leading-relaxed">
+          <pre
+            className={`p-3.5 font-mono-tabular text-[0.88em] leading-relaxed ${
+              isVertical
+                ? 'whitespace-pre-wrap break-words'
+                : 'overflow-x-auto'
+            }`}
+          >
             <code>{codeLines.join('\n')}</code>
           </pre>
         </div>
@@ -797,7 +893,9 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     }
 
     if (!line.trim()) {
-      elements.push(<div key={`sp-${i}`} className="h-2.5" />);
+      elements.push(
+        <div key={`sp-${i}`} className={isVertical ? 'w-2.5' : 'h-2.5'} />
+      );
       i++;
       continue;
     }

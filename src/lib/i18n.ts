@@ -174,23 +174,59 @@ export interface UiDictionary {
   replacedOneNotice: string;
   replacedCountSuffix: string;
   secTypography: string;
+  fontFamilyLabel: string;
   fontSizeLabel: string;
   fontWeightLabel: string;
   lineHeightLabel: string;
+  categoryFontSizeLabel: string;
+  itemTitleFontSizeLabel: string;
   fontMono: string;
   fontSans: string;
   fontSerif: string;
+  fontMeiryo: string;
   secBackup: string;
   backupExportAll: string;
   backupExporting: string;
   backupCompareImport: string;
   backupComparing: string;
   backupHint: string;
+  clearWorkspaceSubheading: string;
+  clearWorkspaceBtn: string;
+  clearWorkspaceConfirmMsg: string;
+  clearWorkspaceConfirmBtn: string;
+  clearWorkspaceHint: string;
   secSettings: string;
   settingsTabMarks: string;
+  settingsTabAudio: string;
   settingsTabBackup: string;
   markColorSubheading: string;
   toggleSectionTitle: string;
+
+  // Audio / Speech Settings & Controls
+  audioEngineLabel: string;
+  audioChecking: string;
+  audioConnected: string;
+  audioDisconnected: string;
+  audioRecheckBtn: string;
+  audioVoiceLabel: string;
+  audioTestPlay: string;
+  audioTestStop: string;
+  audioSpeedLabel: string;
+  audioVolumeLabel: string;
+  audioPitchLabel: string;
+  audioResetCurrentVoice: string;
+  audioResetAllVoices: string;
+  speechSampleText: string;
+  speechPlayBtn: string;
+  speechPauseBtn: string;
+  speechResumeBtn: string;
+  speechStopBtn: string;
+  speechPlayTitle: string;
+  speechPauseTitle: string;
+  speechResumeTitle: string;
+  speechStopTitle: string;
+  speechVoiceSelectAria: string;
+  speechLocalUnreachableNotice: string;
 
   // Marks & Pins
   markBtn: string;
@@ -202,6 +238,7 @@ export interface UiDictionary {
   markAllMono: string;
   markResetColors: string;
   markMonoTitle: string;
+  markMonoColorTitle: string;
   markColorTitle: string;
   markResetOneTitle: string;
 
@@ -338,7 +375,7 @@ const JA: UiDictionary = {
   dropToSaveTitle: '画像・動画をドロップして保存',
   dropToSaveTarget: '保存先',
   dropTextFilesTitle: 'テキストファイルをドロップして追加',
-  dropTextFilesHint: '対応形式: .txt / .md / .json などのテキストファイル',
+  dropTextFilesHint: '対応形式: .txt / .md / .json / .html などのテキストファイル',
   dropTargetCategoryPrefix: '追加先カテゴリ',
   dropMediaOrTextTitle: 'メディア保存 / テキストファイル追加',
   titlePlaceholder: 'タイトルを入力...',
@@ -427,23 +464,58 @@ const JA: UiDictionary = {
   replacedOneNotice: '1件置換',
   replacedCountSuffix: '件置換',
   secTypography: '06. 文字設定',
+  fontFamilyLabel: 'フォント種類',
   fontSizeLabel: '文字サイズ',
   fontWeightLabel: '文字の太さ',
   lineHeightLabel: '行間',
+  categoryFontSizeLabel: 'カテゴリ文字サイズ',
+  itemTitleFontSizeLabel: 'タイトル文字サイズ',
   fontMono: '等幅',
   fontSans: 'ゴシック',
   fontSerif: '明朝',
+  fontMeiryo: 'メイリオ',
   secBackup: '08. バックアップ / 同期',
   backupExportAll: '全体エクスポート',
   backupExporting: '書き出し中...',
   backupCompareImport: '比較インポート',
   backupComparing: '比較解析中...',
   backupHint: '全カテゴリ・メモ・画像動画を1つのJSONに保存し、他PCデータと差分比較して不足分を取り込めます。',
+  clearWorkspaceSubheading: 'データリセット',
+  clearWorkspaceBtn: '全データをクリア',
+  clearWorkspaceConfirmMsg: '読み込み中の全データと表示状態をクリアしますか？（PC上の実ファイルは削除されません）',
+  clearWorkspaceConfirmBtn: 'クリア実行',
+  clearWorkspaceHint: '現在のフォルダ接続とブラウザ内データを初期化します。PC上の実ファイルは削除されず、「作業フォルダを開く」から新しく読み込み直せます。',
   secSettings: '07. 設定',
   settingsTabMarks: 'カラー設定',
+  settingsTabAudio: '音声設定',
   settingsTabBackup: 'システム設定',
   markColorSubheading: 'マークカラー',
   toggleSectionTitle: '折りたたみ / 展開',
+
+  audioEngineLabel: 'LOCAL EDGE-TTS (127.0.0.1:5055)',
+  audioChecking: '確認中...',
+  audioConnected: '接続OK',
+  audioDisconnected: '未接続',
+  audioRecheckBtn: '再確認',
+  audioVoiceLabel: '読み上げボイス',
+  audioTestPlay: '再生テスト',
+  audioTestStop: '停止',
+  audioSpeedLabel: 'SPEED (RATE)',
+  audioVolumeLabel: 'VOLUME',
+  audioPitchLabel: 'PITCH',
+  audioResetCurrentVoice: '現在のボイスを初期設定',
+  audioResetAllVoices: '全ボイス初期設定',
+  speechSampleText: 'これはソリッド・ストック・ボードの音声読み上げテストです。設定した速度、音程、音量で再生されます。',
+  speechPlayBtn: '再生',
+  speechPauseBtn: '一時停止',
+  speechResumeBtn: '再開',
+  speechStopBtn: '停止',
+  speechPlayTitle: 'ノート本文を先頭から読み上げ（プレビューはクリック位置から再生 / Spaceで一時停止）',
+  speechPauseTitle: '読み上げを一時停止（Space）',
+  speechResumeTitle: '読み上げを再開（Space）',
+  speechStopTitle: '読み上げを停止',
+  speechVoiceSelectAria: '読み上げボイスを選択',
+  speechLocalUnreachableNotice: 'LOCAL EDGE-TTS (127.0.0.1:5055) に接続できません',
 
   markBtn: 'マーク',
   markCurrentPrefix: '現在',
@@ -454,6 +526,7 @@ const JA: UiDictionary = {
   markAllMono: '全単色',
   markResetColors: '初期色',
   markMonoTitle: '単色切替',
+  markMonoColorTitle: '全単色モードの色を選択',
   markColorTitle: 'アイコン色を選択',
   markResetOneTitle: '初期色に戻す',
 
@@ -587,7 +660,7 @@ const EN: UiDictionary = {
   dropToSaveTitle: 'Drop Media to Save',
   dropToSaveTarget: 'Target',
   dropTextFilesTitle: 'Drop Text Files to Add',
-  dropTextFilesHint: 'Supported: .txt / .md / .json and plain text files',
+  dropTextFilesHint: 'Supported: .txt / .md / .json / .html and plain text files',
   dropTargetCategoryPrefix: 'Target Category',
   dropMediaOrTextTitle: 'Drop Media to Save or Text Files to Import',
   titlePlaceholder: 'Enter title...',
@@ -676,23 +749,58 @@ const EN: UiDictionary = {
   replacedOneNotice: '1 REPLACED',
   replacedCountSuffix: ' REPLACED',
   secTypography: '06. TYPOGRAPHY',
+  fontFamilyLabel: 'FONT FAMILY',
   fontSizeLabel: 'FONT SIZE',
   fontWeightLabel: 'FONT WEIGHT',
   lineHeightLabel: 'LINE HEIGHT',
+  categoryFontSizeLabel: 'CATEGORY SIZE',
+  itemTitleFontSizeLabel: 'TITLE SIZE',
   fontMono: 'MONO',
   fontSans: 'GOTHIC',
   fontSerif: 'MINCHO',
+  fontMeiryo: 'MEIRYO',
   secBackup: '08. BACKUP & SYNC',
   backupExportAll: 'EXPORT ALL',
   backupExporting: 'EXPORTING...',
   backupCompareImport: 'COMPARE IMPORT',
   backupComparing: 'ANALYZING...',
   backupHint: 'Export all categories, notes, and media as JSON, or compare with another PC backup to merge missing items.',
+  clearWorkspaceSubheading: 'WORKSPACE RESET',
+  clearWorkspaceBtn: 'CLEAR ALL DATA',
+  clearWorkspaceConfirmMsg: 'Clear all loaded workspace data and cached state? (Files on your PC are never deleted.)',
+  clearWorkspaceConfirmBtn: 'CONFIRM CLEAR',
+  clearWorkspaceHint: 'Clears the active folder mount and browser-cached data without deleting files on disk. You can then open a new Work Folder from scratch.',
   secSettings: '07. SETTINGS',
-  settingsTabMarks: 'COLOR SETTINGS',
-  settingsTabBackup: 'SYSTEM SETTINGS',
+  settingsTabMarks: 'COLOR',
+  settingsTabAudio: 'AUDIO',
+  settingsTabBackup: 'SYSTEM',
   markColorSubheading: 'MARK COLOR',
   toggleSectionTitle: 'Collapse / Expand',
+
+  audioEngineLabel: 'LOCAL EDGE-TTS (127.0.0.1:5055)',
+  audioChecking: 'CHECKING...',
+  audioConnected: 'CONNECTED',
+  audioDisconnected: 'OFFLINE',
+  audioRecheckBtn: 'CHECK',
+  audioVoiceLabel: 'VOICE',
+  audioTestPlay: 'TEST PLAY',
+  audioTestStop: 'STOP',
+  audioSpeedLabel: 'SPEED (RATE)',
+  audioVolumeLabel: 'VOLUME',
+  audioPitchLabel: 'PITCH',
+  audioResetCurrentVoice: 'RESET CURRENT VOICE',
+  audioResetAllVoices: 'RESET ALL VOICES',
+  speechSampleText: 'This is a speech synthesis test for Solid Stock Board at the configured speed, pitch, and volume.',
+  speechPlayBtn: 'READ',
+  speechPauseBtn: 'PAUSE',
+  speechResumeBtn: 'RESUME',
+  speechStopBtn: 'STOP',
+  speechPlayTitle: 'Read note aloud (click in preview to read from position / Space to pause)',
+  speechPauseTitle: 'Pause reading (Space)',
+  speechResumeTitle: 'Resume reading (Space)',
+  speechStopTitle: 'Stop reading',
+  speechVoiceSelectAria: 'Select speech voice',
+  speechLocalUnreachableNotice: 'LOCAL EDGE-TTS (127.0.0.1:5055) UNREACHABLE',
 
   markBtn: 'MARK',
   markCurrentPrefix: 'Current',
@@ -703,6 +811,7 @@ const EN: UiDictionary = {
   markAllMono: 'ALL MONO',
   markResetColors: 'RESET',
   markMonoTitle: 'Toggle Monochrome',
+  markMonoColorTitle: 'Pick Monochrome Color',
   markColorTitle: 'Pick Icon Color',
   markResetOneTitle: 'Reset to Default',
 

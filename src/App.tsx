@@ -28,6 +28,7 @@ import {
   WorkspaceItem,
 } from './types/workspace';
 import {
+  clearAllWorkspaceData,
   createFsaBackend,
   createVirtualBackend,
   loadLastDirectoryHandle,
@@ -38,14 +39,17 @@ import {
   buildSaveAsFileName,
   extractPreviewText,
   getExtension,
+  hasHtmlTitleTag,
   isSupportedTextFile,
   parseFileContent,
   readTextFileSmart,
   sanitizeFileName,
+  sanitizeHtmlFileName,
   serializeFileContent,
+  stripExtension,
 } from './lib/markdown';
 import { getDict } from './lib/i18n';
-import { kvGet, kvSet, STORAGE_KEYS } from './lib/kvStore';
+import { kvGet, kvRemove, kvSet, STORAGE_KEYS } from './lib/kvStore';
 import { getMarkLabel, VALID_MARK_IDS } from './lib/marks';
 import {
   analyzeBackupDiff,
@@ -66,6 +70,12 @@ import {
   pickInitialItemId,
   saveLastSelectionForRoot,
 } from './lib/workspaceBootstrap';
+import {
+  checkLocalEdgeTtsHealth,
+  extractBrowserVoiceOptions,
+  LOCAL_EDGE_VOICE_OPTIONS,
+  TtsVoiceOption,
+} from './lib/localEdgeTts';
 
 const STATUS_RANK: Record<ItemStatus, number> = {
   作業中: 0,
@@ -88,10 +98,17 @@ const DEFAULT_SETTINGS: EditorSettings = {
   fontWeight: 400,
   lineHeight: 1.7,
   fontFamily: 'mono',
+  categoryFontSize: 13,
+  itemTitleFontSize: 13,
   writingDirection: 'horizontal',
   showControlPanel: true,
   markColors: {},
   markMono: {},
+  monoMarkColor: '',
+  speechVoice: LOCAL_EDGE_VOICE_OPTIONS[0].id,
+  voiceRates: {},
+  voicePitches: {},
+  voiceVolumes: {},
 };
 
 interface PaneWidths {
@@ -245,6 +262,41 @@ export default function App({ initialWorkspace }: AppProps) {
   const [backupDiffReport, setBackupDiffReport] = useState<BackupDiffReport | null>(null);
   const [backupImporting, setBackupImporting] = useState(false);
 
+  const [ttsVoices, setTtsVoices] = useState<TtsVoiceOption[]>(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      return [
+        ...LOCAL_EDGE_VOICE_OPTIONS,
+        ...extractBrowserVoiceOptions(window.speechSynthesis.getVoices()),
+      ];
+    }
+    return [...LOCAL_EDGE_VOICE_OPTIONS];
+  });
+  const [localEdgeStatus, setLocalEdgeStatus] = useState<
+    'unknown' | 'checking' | 'connected' | 'disconnected'
+  >('unknown');
+
+  const handleCheckLocalEdge = useCallback(async (): Promise<boolean> => {
+    setLocalEdgeStatus('checking');
+    const ok = await checkLocalEdgeTtsHealth();
+    setLocalEdgeStatus(ok ? 'connected' : 'disconnected');
+    return ok;
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => {
+      const browserOpts = extractBrowserVoiceOptions(
+        window.speechSynthesis.getVoices()
+      );
+      setTtsVoices([...LOCAL_EDGE_VOICE_OPTIONS, ...browserOpts]);
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+    };
+  }, []);
+
   const editorRef = useRef<EditorPaneHandle | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const openStandaloneInputRef = useRef<HTMLInputElement | null>(null);
@@ -252,7 +304,10 @@ export default function App({ initialWorkspace }: AppProps) {
   const dirtyItemRef = useRef<{
     item: WorkspaceItem;
     previousFileName: string;
+    titleChanged?: boolean;
   } | null>(null);
+  const itemsByCategoryRef = useRef<Record<string, WorkspaceItem[]>>(itemsByCategory);
+  itemsByCategoryRef.current = itemsByCategory;
   const saveTimerRef = useRef<number | null>(null);
   const lastCheckedIdRef = useRef<string | null>(null);
   const lastCheckedCategoryRef = useRef<string | null>(null);
@@ -339,7 +394,7 @@ export default function App({ initialWorkspace }: AppProps) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
-    const themeColorMap: Record<AppTheme, string> = {
+    const themeColorMap: Record<'black' | 'gray' | 'mono', string> = {
       black: '#090B0E',
       gray: '#CFCFCF',
       mono: '#FFFFFF',
@@ -465,6 +520,84 @@ export default function App({ initialWorkspace }: AppProps) {
     [categoryOrderMap]
   );
 
+  const resolveUniqueHtmlFileName = useCallback(
+    (
+      nextTitle: string,
+      previousFileName: string,
+      itemId: string,
+      categoryItems: WorkspaceItem[]
+    ): string => {
+      const desired = sanitizeHtmlFileName(nextTitle);
+      if (desired === previousFileName) {
+        return desired;
+      }
+      const hasCollision = (candidate: string) =>
+        categoryItems.some(
+          (other) =>
+            other.fileName === candidate &&
+            other.fileName !== previousFileName &&
+            other.id !== itemId
+        );
+      if (!hasCollision(desired)) {
+        return desired;
+      }
+      const base = stripExtension(desired);
+      let idx = 2;
+      while (hasCollision(`${base}_${idx}.html`)) {
+        idx += 1;
+      }
+      return `${base}_${idx}.html`;
+    },
+    []
+  );
+
+  const migrateItemMetadataKeys = useCallback(
+    (categoryName: string, oldFileName: string, newFileName: string) => {
+      if (!oldFileName || oldFileName === newFileName) return;
+      const rootPrefix = backend?.rootName ?? 'default';
+      const oldOrderKey = `${rootPrefix}::${categoryName}`;
+      const oldMarkKey = `${rootPrefix}::${categoryName}/${oldFileName}`;
+      const newMarkKey = `${rootPrefix}::${categoryName}/${newFileName}`;
+      const oldId = `${categoryName}/${oldFileName}`;
+      const newId = `${categoryName}/${newFileName}`;
+
+      setManualOrderMap((prev) => {
+        const list = prev[oldOrderKey];
+        if (!list || !list.includes(oldFileName)) return prev;
+        const nextList = list.map((fn) =>
+          fn === oldFileName ? newFileName : fn
+        );
+        const next = { ...prev, [oldOrderKey]: nextList };
+        kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      });
+
+      setItemMarksMap((prev) => {
+        if (!prev[oldMarkKey]) return prev;
+        const next = { ...prev, [newMarkKey]: prev[oldMarkKey] };
+        delete next[oldMarkKey];
+        kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      });
+
+      setVisualMarksMap((prev) => {
+        if (!prev[oldMarkKey]) return prev;
+        const next = { ...prev, [newMarkKey]: prev[oldMarkKey] };
+        delete next[oldMarkKey];
+        kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      });
+
+      setCheckedItemIds((prev) =>
+        prev.includes(oldId)
+          ? prev.map((id) => (id === oldId ? newId : id))
+          : prev
+      );
+      setSelectedItemId((prev) => (prev === oldId ? newId : prev));
+    },
+    [backend?.rootName]
+  );
+
   const flushPendingSave = useCallback(async () => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -474,15 +607,111 @@ export default function App({ initialWorkspace }: AppProps) {
     if (!pending || !backend) return;
 
     dirtyItemRef.current = null;
+    const trimmedTitle = pending.item.title.trim();
+    const catItems = itemsByCategoryRef.current[pending.item.categoryName] ?? [];
+    const fallbackSaveTitle =
+      pending.item.extension === 'html'
+        ? stripExtension(pending.previousFileName) || '無題'
+        : '無題';
+    const effectiveSaveTitle = trimmedTitle || fallbackSaveTitle;
+    const shouldRenameHtmlFile =
+      pending.item.extension === 'html' &&
+      Boolean(pending.titleChanged) &&
+      Boolean(trimmedTitle) &&
+      !hasHtmlTitleTag(pending.item.body);
+
+    const targetFileName = shouldRenameHtmlFile
+      ? resolveUniqueHtmlFileName(
+          trimmedTitle,
+          pending.previousFileName,
+          pending.item.id,
+          catItems
+        )
+      : pending.previousFileName;
+
+    const itemForDisk: WorkspaceItem = {
+      ...pending.item,
+      title: effectiveSaveTitle,
+      fileName: targetFileName,
+    };
+
     try {
       const saved = await backend.saveItem(
         pending.item.categoryName,
-        pending.item,
+        itemForDisk,
         pending.previousFileName
       );
+
+      if (saved.fileName !== pending.previousFileName) {
+        migrateItemMetadataKeys(
+          pending.item.categoryName,
+          pending.previousFileName,
+          saved.fileName
+        );
+      }
+
+      const activeDirty = dirtyItemRef.current as {
+        item: WorkspaceItem;
+        previousFileName: string;
+        titleChanged?: boolean;
+      } | null;
+      if (
+        activeDirty &&
+        (activeDirty.item.id === pending.item.id ||
+          activeDirty.item.id === saved.id)
+      ) {
+        dirtyItemRef.current = {
+          ...activeDirty,
+          item: {
+            ...activeDirty.item,
+            id: saved.id,
+            fileName: saved.fileName,
+          },
+          previousFileName: saved.fileName,
+        };
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === pending.item.id || it.id === saved.id
+              ? {
+                  ...it,
+                  id: saved.id,
+                  fileName: saved.fileName,
+                  rawContent: saved.rawContent,
+                }
+              : it
+          )
+        );
+        setItemsByCategory((prev) => {
+          const catList = prev[pending.item.categoryName];
+          if (!catList) return prev;
+          return {
+            ...prev,
+            [pending.item.categoryName]: catList.map((it) =>
+              it.id === pending.item.id || it.id === saved.id
+                ? {
+                    ...it,
+                    id: saved.id,
+                    fileName: saved.fileName,
+                    rawContent: saved.rawContent,
+                  }
+                : it
+            ),
+          };
+        });
+        setSelectedItemId((prev) =>
+          prev === pending.item.id ? saved.id : prev
+        );
+        return;
+      }
+
+      const nextUiItem: WorkspaceItem =
+        trimmedTitle === ''
+          ? { ...saved, title: pending.item.title }
+          : saved;
+
       setItems((prev) =>
         prev.map((it) =>
-          it.id === pending.item.id || it.id === saved.id ? saved : it
+          it.id === pending.item.id || it.id === saved.id ? nextUiItem : it
         )
       );
       setItemsByCategory((prev) => {
@@ -491,7 +720,7 @@ export default function App({ initialWorkspace }: AppProps) {
         return {
           ...prev,
           [pending.item.categoryName]: catList.map((it) =>
-            it.id === pending.item.id || it.id === saved.id ? saved : it
+            it.id === pending.item.id || it.id === saved.id ? nextUiItem : it
           ),
         };
       });
@@ -501,7 +730,7 @@ export default function App({ initialWorkspace }: AppProps) {
     } catch {
       setPanelStatusMsg('SAVE ERROR');
     }
-  }, [backend]);
+  }, [backend, migrateItemMetadataKeys, resolveUniqueHtmlFileName]);
 
   useEffect(() => {
     if (initialWorkspace) return;
@@ -590,6 +819,44 @@ export default function App({ initialWorkspace }: AppProps) {
             : 'Failed to open folder.',
       });
     }
+  };
+
+  const handleClearAllWorkspace = async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    dirtyItemRef.current = null;
+    setFsaNotice(null);
+
+    await clearAllWorkspaceData();
+    kvRemove(MANUAL_ORDER_STORAGE_KEY);
+    kvRemove(CATEGORY_ORDER_STORAGE_KEY);
+    kvRemove(ITEM_MARKS_STORAGE_KEY);
+    kvRemove(VISUAL_MARKS_STORAGE_KEY);
+    kvRemove(STORAGE_KEYS.LAST_SELECTION);
+
+    setCheckedItemIds([]);
+    setCheckedCategories([]);
+    setManualOrderMap({});
+    setCategoryOrderMap({});
+    setItemMarksMap({});
+    setVisualMarksMap({});
+    setSearchQuery('');
+    setStatusFilter('すべて');
+    setCanUndo(false);
+    setCanRedo(false);
+    setBackupDiffReport(null);
+
+    const freshVirtual = await createVirtualBackend();
+    setBackend(freshVirtual);
+    setCategories([]);
+    setItems([]);
+    setItemsByCategory({});
+    setSelectedCategory(null);
+    setSelectedItemId(null);
+    setCategoryMedia([]);
+    setPanelStatusMsg('WORKSPACE CLEARED');
   };
 
   const handleSelectCategory = async (name: string) => {
@@ -941,21 +1208,27 @@ export default function App({ initialWorkspace }: AppProps) {
   const handleUpdateDraft = useCallback(
     (patch: Partial<Pick<WorkspaceItem, 'title' | 'status' | 'body'>>) => {
       if (!selectedItem || !backend) return;
-      const prevFileName =
-        dirtyItemRef.current?.item.id === selectedItem.id
-          ? dirtyItemRef.current.previousFileName
-          : selectedItem.fileName;
+      const hasPendingSame = dirtyItemRef.current?.item.id === selectedItem.id;
+      const baseItem = hasPendingSame
+        ? dirtyItemRef.current!.item
+        : selectedItem;
+      const prevFileName = hasPendingSame
+        ? dirtyItemRef.current!.previousFileName
+        : selectedItem.fileName;
+      const prevTitleChanged = hasPendingSame
+        ? Boolean(dirtyItemRef.current!.titleChanged)
+        : false;
 
-      const nextBody = patch.body ?? selectedItem.body;
-      const nextTitle = patch.title ?? selectedItem.title;
-      const nextStatus = patch.status ?? selectedItem.status;
+      const nextBody = patch.body ?? baseItem.body;
+      const nextTitle = patch.title ?? baseItem.title;
+      const nextStatus = patch.status ?? baseItem.status;
 
       const updated: WorkspaceItem = {
-        ...selectedItem,
+        ...baseItem,
         title: nextTitle,
         status: nextStatus,
         body: nextBody,
-        previewText: extractPreviewText(nextBody, selectedItem.extension),
+        previewText: extractPreviewText(nextBody, baseItem.extension),
         updatedAt: Date.now(),
       };
 
@@ -972,7 +1245,11 @@ export default function App({ initialWorkspace }: AppProps) {
           ),
         };
       });
-      dirtyItemRef.current = { item: updated, previousFileName: prevFileName };
+      dirtyItemRef.current = {
+        item: updated,
+        previousFileName: prevFileName,
+        titleChanged: prevTitleChanged || patch.title !== undefined,
+      };
 
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -1157,9 +1434,17 @@ export default function App({ initialWorkspace }: AppProps) {
     if (!trimmed || trimmed === item.title) return;
 
     await flushPendingSave();
+    const catItems = itemsByCategoryRef.current[item.categoryName] ?? [];
+    const shouldRenameHtmlFile =
+      item.extension === 'html' && !hasHtmlTitleTag(item.body);
+    const nextFileName = shouldRenameHtmlFile
+      ? resolveUniqueHtmlFileName(trimmed, item.fileName, item.id, catItems)
+      : item.fileName;
+
     const updatedDraft: WorkspaceItem = {
       ...item,
       title: trimmed,
+      fileName: nextFileName,
     };
     const saved = await backend.saveItem(
       item.categoryName,
@@ -1167,27 +1452,22 @@ export default function App({ initialWorkspace }: AppProps) {
       item.fileName
     );
     if (saved.fileName !== item.fileName) {
-      const oldKey = getItemMarkKey(item.categoryName, item.fileName);
-      const newKey = getItemMarkKey(saved.categoryName, saved.fileName);
-      setItemMarksMap((prev) => {
-        if (!prev[oldKey]) return prev;
-        const next = { ...prev, [newKey]: prev[oldKey] };
-        delete next[oldKey];
-        kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
-        return next;
-      });
+      migrateItemMetadataKeys(item.categoryName, item.fileName, saved.fileName);
     }
-    setItems((prev) => prev.map((it) => (it.id === item.id ? saved : it)));
+    setItems((prev) =>
+      prev.map((it) => (it.id === item.id || it.id === saved.id ? saved : it))
+    );
     setItemsByCategory((prev) => {
       const catList = prev[item.categoryName];
       if (!catList) return prev;
       return {
         ...prev,
         [item.categoryName]: catList.map((it) =>
-          it.id === item.id ? saved : it
+          it.id === item.id || it.id === saved.id ? saved : it
         ),
       };
     });
+    setSelectedItemId((prev) => (prev === item.id ? saved.id : prev));
     setPanelStatusMsg(`RENAMED: ${saved.title}`);
   };
 
@@ -1295,12 +1575,22 @@ export default function App({ initialWorkspace }: AppProps) {
   const handleOverwriteSave = async () => {
     if (!selectedItem || !backend) return;
     await flushPendingSave();
+    const fallbackTitle =
+      selectedItem.extension === 'html'
+        ? stripExtension(selectedItem.fileName) || '無題'
+        : '無題';
+    const itemToSave: WorkspaceItem = {
+      ...selectedItem,
+      title: selectedItem.title.trim() || fallbackTitle,
+    };
     const saved = await backend.saveItem(
       selectedItem.categoryName,
-      selectedItem,
+      itemToSave,
       selectedItem.fileName
     );
-    setItems((prev) => prev.map((it) => (it.id === saved.id ? saved : it)));
+    setItems((prev) =>
+      prev.map((it) => (it.id === saved.id ? saved : it))
+    );
     setItemsByCategory((prev) => {
       const catList = prev[saved.categoryName];
       if (!catList) return prev;
@@ -1597,9 +1887,15 @@ export default function App({ initialWorkspace }: AppProps) {
 
     const title = newTitle.trim() || (settings.lang === 'en' ? 'New Idea' : '新規アイデア');
     const fileName = sanitizeFileName(title, newExt);
+    const escapedTitle = title
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
     const initialBody =
       newExt === 'md'
         ? `# ${title}\n\n- [ ] \n`
+        : newExt === 'html'
+        ? `<!DOCTYPE html>\n<html lang="${settings.lang === 'en' ? 'en' : 'ja'}">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapedTitle}</title>\n</head>\n<body>\n  <h1>${escapedTitle}</h1>\n  <p></p>\n</body>\n</html>\n`
         : newExt === 'json'
         ? JSON.stringify(
             {
@@ -1885,7 +2181,7 @@ export default function App({ initialWorkspace }: AppProps) {
         <input
           ref={openStandaloneInputRef}
           type="file"
-          accept=".md,.txt,.json,text/*"
+          accept=".md,.txt,.json,.html,.htm,text/*"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -1998,6 +2294,9 @@ export default function App({ initialWorkspace }: AppProps) {
               </option>
               <option value="serif" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
                 {dict.fontSerif}
+              </option>
+              <option value="meiryo" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.fontMeiryo}
               </option>
             </select>
           </div>
@@ -2242,6 +2541,8 @@ export default function App({ initialWorkspace }: AppProps) {
           categoryMedia={categoryMedia}
           viewMode={viewMode}
           settings={settings}
+          ttsVoices={ttsVoices}
+          onCheckLocalEdge={handleCheckLocalEdge}
           activeItemMark={selectedItem ? getItemMark(selectedItem) : null}
           visualMarks={selectedItem ? getVisualMarks(selectedItem) : []}
           onSetItemMark={handleSetItemMark}
@@ -2298,6 +2599,11 @@ export default function App({ initialWorkspace }: AppProps) {
           backupBusy={backupBusy}
           onExportBackup={() => void handleExportBackup()}
           onImportBackup={handleTriggerImportBackup}
+          onClearWorkspace={() => void handleClearAllWorkspace()}
+          ttsVoices={ttsVoices}
+          localEdgeStatus={localEdgeStatus}
+          onCheckLocalEdge={handleCheckLocalEdge}
+          onStopNoteSpeech={() => editorRef.current?.stopSpeech()}
         />
         </div>
       </div>
@@ -2376,6 +2682,7 @@ export default function App({ initialWorkspace }: AppProps) {
                   >
                     <option value="md">Markdown (.md)</option>
                     <option value="txt">Text (.txt)</option>
+                    <option value="html">HTML (.html)</option>
                     <option value="json">JSON (.json)</option>
                   </select>
                 </div>
@@ -2430,11 +2737,12 @@ export default function App({ initialWorkspace }: AppProps) {
                 <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
                   {dict.saveAsFormatLabel}
                 </label>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   {(
                     [
                       { ext: 'txt', label: '.txt (Text)' },
                       { ext: 'md', label: '.md (Markdown)' },
+                      { ext: 'html', label: '.html (HTML)' },
                       { ext: 'json', label: '.json (JSON)' },
                     ] as const
                   ).map((opt) => {

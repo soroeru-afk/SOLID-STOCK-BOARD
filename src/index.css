@@ -7,9 +7,11 @@
     --font-sans: 'Plus Jakarta Sans', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', 'Noto Sans JP', ui-monospace, SFMono-Regular, monospace;
     --font-serif: 'Noto Serif JP', Georgia, serif;
+    --font-meiryo: 'Meiryo', 'メイリオ', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif;
 
     --bg-app: #090B0E;
     --bg-panel: #0F1216;
+    --bg-preview: #0F1216;
     --bg-section: #14181F;
     --bg-surface: #14181F;
     --bg-elevated: #1B202A;
@@ -44,6 +46,7 @@
   [data-theme="gray"] {
     --bg-app: #CFCFCF;
     --bg-panel: #D8D8D8;
+    --bg-preview: #EDEDED;
     --bg-section: #DFDFDF;
     --bg-surface: #F7F7F7;
     --bg-elevated: #E6E6E6;
@@ -78,6 +81,7 @@
   [data-theme="mono"] {
     --bg-app: #FFFFFF;
     --bg-panel: #FFFFFF;
+    --bg-preview: #FFFFFF;
     --bg-section: #FFFFFF;
     --bg-surface: #FFFFFF;
     --bg-elevated: #F1F2F4;
@@ -159,6 +163,10 @@
 
 .font-serif-jp {
   font-family: var(--font-serif);
+}
+
+.font-meiryo {
+  font-family: var(--font-meiryo);
 }
 
 /* Square Editor Style Range Slider */

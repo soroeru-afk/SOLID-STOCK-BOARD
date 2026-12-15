@@ -50,7 +50,10 @@ interface ItemListPaneProps {
   onChangeSort: (sort: SortOption) => void;
   onCreateNewItem: () => void;
   onImportTextFiles: (files: File[]) => Promise<void>;
-  settings: Pick<EditorSettings, 'lang' | 'markColors' | 'markMono'>;
+  settings: Pick<
+    EditorSettings,
+    'lang' | 'markColors' | 'markMono' | 'monoMarkColor' | 'itemTitleFontSize'
+  >;
   getItemMark: (item: WorkspaceItem) => MarkId | null;
   onSetItemMark: (item: WorkspaceItem, markId: MarkId | null) => void;
   onSetItemsMark: (items: WorkspaceItem[], markId: MarkId | null) => void;
@@ -125,6 +128,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   const dragCounterRef = useRef(0);
   const markPopoverRef = useRef<HTMLDivElement | null>(null);
   const batchMarkPopoverRef = useRef<HTMLDivElement | null>(null);
+  const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
 
   useEffect(() => {
     if (!markMenuItemId) return;
@@ -677,7 +681,8 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               setEditingItemId(null);
                             }
                           }}
-                          className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none"
+                          style={{ fontSize: `${itemTitleFontSize}px` }}
+                          className="min-w-0 flex-1 border border-[var(--accent)] bg-[var(--bg-input)] px-1.5 py-0.5 font-semibold text-[var(--text-primary)] focus:outline-none"
                         />
                         <button
                           type="button"
@@ -717,7 +722,8 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                             startEditingTitle(item);
                           }}
                           title={item.title}
-                          className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)]"
+                          style={{ fontSize: `${itemTitleFontSize}px` }}
+                          className="min-w-0 flex-1 truncate font-semibold text-[var(--text-primary)]"
                         >
                           {item.title}
                         </h3>
