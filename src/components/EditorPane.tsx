@@ -2350,6 +2350,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       itemId={item.id}
                       categoryName={item.categoryName}
                       value={item.body}
+                      documentTitle={item.title}
+                      suppressDuplicateTitle={!isVertical}
                       fontSize={settings.fontSize}
                       fontWeight={settings.fontWeight ?? 400}
                       lineHeight={settings.lineHeight}
@@ -2457,7 +2459,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                         categoryName={item.categoryName}
                         documentTitle={item.title}
                         suppressDuplicateTitle={
-                          viewMode === 'preview' &&
+                          (viewMode === 'preview' ||
+                            (viewMode === 'split' && isMdVisualMode)) &&
                           !isVertical &&
                           item.extension === 'md'
                         }

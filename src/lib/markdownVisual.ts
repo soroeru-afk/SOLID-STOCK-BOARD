@@ -602,3 +602,81 @@ export function detectBlockShortcut(
 
   return null;
 }
+
+export function splitSuppressedTitlePrefix(
+  blocks: MdBlock[],
+  documentTitle: string,
+  suppressDuplicateTitle: boolean
+): { prefixBlocks: MdBlock[]; visibleBlocks: MdBlock[] } {
+  if (!suppressDuplicateTitle || blocks.length === 0) {
+    return { prefixBlocks: [], visibleBlocks: blocks };
+  }
+
+  const normalizedTitle = getInlineVisibleText(documentTitle)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalizedTitle) {
+    return { prefixBlocks: [], visibleBlocks: blocks };
+  }
+
+  let firstIdx = 0;
+  while (
+    firstIdx < blocks.length &&
+    blocks[firstIdx].type === 'p' &&
+    blocks[firstIdx].content.trim() === ''
+  ) {
+    firstIdx++;
+  }
+  if (firstIdx >= blocks.length) {
+    return { prefixBlocks: [], visibleBlocks: blocks };
+  }
+
+  const firstBlock = blocks[firstIdx];
+  if (firstBlock.type !== 'h1') {
+    return { prefixBlocks: [], visibleBlocks: blocks };
+  }
+
+  const normalizedH1 = getInlineVisibleText(firstBlock.content)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalizedH1 !== normalizedTitle) {
+    return { prefixBlocks: [], visibleBlocks: blocks };
+  }
+
+  let cutIdx = firstIdx + 1;
+  while (
+    cutIdx < blocks.length &&
+    blocks[cutIdx].type === 'p' &&
+    blocks[cutIdx].content.trim() === ''
+  ) {
+    cutIdx++;
+  }
+
+  const prefixBlocks = blocks.slice(0, cutIdx);
+  const rest = blocks.slice(cutIdx);
+  return {
+    prefixBlocks,
+    visibleBlocks: rest.length > 0 ? rest : [{ type: 'p', content: '' }],
+  };
+}
+
+export function mergePrefixAndVisibleBlocks(
+  prefixBlocks: MdBlock[],
+  visibleBlocks: MdBlock[]
+): MdBlock[] {
+  if (prefixBlocks.length === 0) return visibleBlocks;
+  const lastPrefix = prefixBlocks[prefixBlocks.length - 1];
+  const isSingleEmptyVisible =
+    visibleBlocks.length === 1 &&
+    visibleBlocks[0].type === 'p' &&
+    visibleBlocks[0].content === '';
+  if (
+    isSingleEmptyVisible &&
+    lastPrefix?.type === 'p' &&
+    lastPrefix.content === ''
+  ) {
+    return prefixBlocks;
+  }
+  return [...prefixBlocks, ...visibleBlocks];
+}
+

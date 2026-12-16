@@ -15,12 +15,14 @@ import {
   getSelectionBoldState,
   MdBlock,
   MdBlockType,
+  mergePrefixAndVisibleBlocks,
   parseInlineTokens,
   parseMarkdownToBlocks,
   recomputeOlNumbers,
   serializeBlocksToMarkdown,
   sliceContentVisibleRange,
   splitContentAtVisibleOffset,
+  splitSuppressedTitlePrefix,
   toggleInlineBoldRange,
   transformInlineTextRange,
 } from '../lib/markdownVisual';
@@ -50,6 +52,8 @@ interface MarkdownVisualEditorProps {
   itemId: string;
   categoryName: string;
   value: string;
+  documentTitle?: string;
+  suppressDuplicateTitle?: boolean;
   fontSize: number;
   fontWeight: number;
   lineHeight: number;
@@ -581,6 +585,8 @@ export const MarkdownVisualEditor = forwardRef<
       itemId,
       categoryName,
       value,
+      documentTitle = '',
+      suppressDuplicateTitle = false,
       fontSize,
       fontWeight,
       lineHeight,
@@ -642,6 +648,18 @@ export const MarkdownVisualEditor = forwardRef<
 
     const latestValueRef = useRef(value);
     latestValueRef.current = value;
+    const latestTitleRef = useRef(documentTitle);
+    latestTitleRef.current = documentTitle;
+    const latestSuppressTitleRef = useRef(suppressDuplicateTitle);
+    latestSuppressTitleRef.current = suppressDuplicateTitle;
+
+    const getSplitBlocks = useCallback((rawMd: string) => {
+      return splitSuppressedTitlePrefix(
+        parseMarkdownToBlocks(rawMd),
+        latestTitleRef.current,
+        latestSuppressTitleRef.current
+      );
+    }, []);
 
     const [mediaUrlMap, setMediaUrlMap] = useState<Record<string, string>>({});
     const mediaUrlMapRef = useRef<Record<string, string>>({});
@@ -687,7 +705,8 @@ export const MarkdownVisualEditor = forwardRef<
     const emitSelectionInfo = useCallback(
       (sel: BlockSelection, blocksOverride?: MdBlock[]) => {
         if (!onSelectionInfoChange) return;
-        const blocks = blocksOverride ?? parseMarkdownToBlocks(latestValueRef.current);
+        const blocks =
+          blocksOverride ?? getSplitBlocks(latestValueRef.current).visibleBlocks;
         const sBlock = blocks[sel.start.blockIdx];
         const eBlock = blocks[sel.end.blockIdx];
         const hasSelection =
@@ -721,7 +740,7 @@ export const MarkdownVisualEditor = forwardRef<
           activeBlockType,
         });
       },
-      [onSelectionInfoChange]
+      [getSplitBlocks, onSelectionInfoChange]
     );
 
     const applyBlocksUpdate = useCallback(
@@ -730,18 +749,23 @@ export const MarkdownVisualEditor = forwardRef<
         nextSel: BlockSelection,
         scrollIntoView = false
       ) => {
-        const normalized =
+        const normalizedVisible =
           nextBlocks.length > 0
             ? recomputeOlNumbers(nextBlocks)
             : [{ type: 'p' as const, content: '' }];
-        const nextMd = serializeBlocksToMarkdown(normalized);
+        const { prefixBlocks } = getSplitBlocks(latestValueRef.current);
+        const fullBlocks = mergePrefixAndVisibleBlocks(
+          prefixBlocks,
+          normalizedVisible
+        );
+        const nextMd = serializeBlocksToMarkdown(fullBlocks);
         lastSelectionRef.current = nextSel;
         pendingSelectionRef.current = {
           sel: nextSel,
           scrollIntoView,
           forceFocus: true,
         };
-        emitSelectionInfo(nextSel, normalized);
+        emitSelectionInfo(nextSel, normalizedVisible);
         if (nextMd !== latestValueRef.current) {
           onChangeBody(nextMd);
         } else {
@@ -749,7 +773,7 @@ export const MarkdownVisualEditor = forwardRef<
           domSigRef.current = '';
         }
       },
-      [emitSelectionInfo, onChangeBody]
+      [emitSelectionInfo, getSplitBlocks, onChangeBody]
     );
 
     const syncDom = useCallback(
@@ -764,6 +788,7 @@ export const MarkdownVisualEditor = forwardRef<
           trimmedQ,
           isWhiteboard,
           mediaUrlMap,
+          suppressedTitle: suppressDuplicateTitle ? documentTitle : '',
         });
 
         const itemSwitched = prevItemIdRef.current !== itemId;
@@ -789,7 +814,11 @@ export const MarkdownVisualEditor = forwardRef<
         prevItemIdRef.current = itemId;
         prevIsVerticalRef.current = isVertical;
 
-        const blocks = parseMarkdownToBlocks(value);
+        const { visibleBlocks: blocks } = splitSuppressedTitlePrefix(
+          parseMarkdownToBlocks(value),
+          documentTitle,
+          suppressDuplicateTitle
+        );
         const frag = document.createDocumentFragment();
         const hitClass = isWhiteboard
           ? 'ssb-search-hit ssb-search-hit-wb'
@@ -1011,6 +1040,8 @@ export const MarkdownVisualEditor = forwardRef<
       },
       [
         value,
+        documentTitle,
+        suppressDuplicateTitle,
         fontSize,
         highlightQuery,
         isWhiteboard,
@@ -1087,7 +1118,7 @@ export const MarkdownVisualEditor = forwardRef<
           | 'code'
           | 'quote'
       ) => {
-        const blocks = parseMarkdownToBlocks(latestValueRef.current);
+        const { visibleBlocks: blocks } = getSplitBlocks(latestValueRef.current);
         const sel = getActiveSelection();
         const sIdx = Math.max(0, Math.min(blocks.length - 1, sel.start.blockIdx));
         const eIdx = Math.max(sIdx, Math.min(blocks.length - 1, sel.end.blockIdx));
@@ -1153,11 +1184,11 @@ export const MarkdownVisualEditor = forwardRef<
 
         applyBlocksUpdate(next, sel);
       },
-      [applyBlocksUpdate, getActiveSelection]
+      [applyBlocksUpdate, getActiveSelection, getSplitBlocks]
     );
 
     const toggleBoldAction = useCallback(() => {
-      const blocks = parseMarkdownToBlocks(latestValueRef.current);
+      const { visibleBlocks: blocks } = getSplitBlocks(latestValueRef.current);
       const sel = getActiveSelection();
       if (
         sel.start.blockIdx === sel.end.blockIdx &&
@@ -1193,10 +1224,10 @@ export const MarkdownVisualEditor = forwardRef<
         return { ...b, content: toggleInlineBoldRange(b.content, start, end) };
       });
       applyBlocksUpdate(next, sel);
-    }, [applyBlocksUpdate, getActiveSelection]);
+    }, [applyBlocksUpdate, getActiveSelection, getSplitBlocks]);
 
     const clearFormattingAction = useCallback(() => {
-      const blocks = parseMarkdownToBlocks(latestValueRef.current);
+      const { visibleBlocks: blocks } = getSplitBlocks(latestValueRef.current);
       const sel = getActiveSelection();
       const sIdx = Math.max(0, Math.min(blocks.length - 1, sel.start.blockIdx));
       const eIdx = Math.max(sIdx, Math.min(blocks.length - 1, sel.end.blockIdx));
@@ -1227,13 +1258,13 @@ export const MarkdownVisualEditor = forwardRef<
         };
       });
       applyBlocksUpdate(next, sel);
-    }, [applyBlocksUpdate, getActiveSelection]);
+    }, [applyBlocksUpdate, getActiveSelection, getSplitBlocks]);
 
     const insertMarkdownAction = useCallback(
       (snippet: string) => {
         const clean = snippet.replace(/^\n+|\n+$/g, '');
         if (!clean) return;
-        const blocks = parseMarkdownToBlocks(latestValueRef.current);
+        const { visibleBlocks: blocks } = getSplitBlocks(latestValueRef.current);
         const sel = getActiveSelection();
         const insertBlocks = parseMarkdownToBlocks(clean);
         const targetIdx = Math.max(
@@ -1289,7 +1320,7 @@ export const MarkdownVisualEditor = forwardRef<
           true
         );
       },
-      [applyBlocksUpdate, getActiveSelection]
+      [applyBlocksUpdate, getActiveSelection, getSplitBlocks]
     );
 
     useImperativeHandle(
@@ -1317,7 +1348,9 @@ export const MarkdownVisualEditor = forwardRef<
           ) {
             return false;
           }
-          const blocks = parseMarkdownToBlocks(latestValueRef.current);
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
           let nextEndOffset = sel.end.offset;
           const next = blocks.map((b, idx) => {
             if (idx < sel.start.blockIdx || idx > sel.end.blockIdx) return b;
@@ -1356,6 +1389,7 @@ export const MarkdownVisualEditor = forwardRef<
         applyBlocksUpdate,
         clearFormattingAction,
         getActiveSelection,
+        getSplitBlocks,
         insertMarkdownAction,
         toggleBlockTypeAction,
         toggleBoldAction,
@@ -1415,7 +1449,9 @@ export const MarkdownVisualEditor = forwardRef<
         }
       }
 
-      const nextMd = serializeBlocksToMarkdown(blocks);
+      const { prefixBlocks } = getSplitBlocks(latestValueRef.current);
+      const fullBlocks = mergePrefixAndVisibleBlocks(prefixBlocks, blocks);
+      const nextMd = serializeBlocksToMarkdown(fullBlocks);
       lastSelectionRef.current = sel;
       emitSelectionInfo(sel, blocks);
 
@@ -1426,6 +1462,9 @@ export const MarkdownVisualEditor = forwardRef<
           trimmedQ: '',
           isWhiteboard,
           mediaUrlMap: mediaUrlMapRef.current,
+          suppressedTitle: latestSuppressTitleRef.current
+            ? latestTitleRef.current
+            : '',
         });
       } else {
         pendingSelectionRef.current = { sel };
@@ -2112,7 +2151,7 @@ export const MarkdownVisualEditor = forwardRef<
       const el = editableRef.current;
       let blocks = el
         ? collectBlocksFromDom(el)
-        : parseMarkdownToBlocks(latestValueRef.current);
+        : getSplitBlocks(latestValueRef.current).visibleBlocks;
       let sel = (el ? getBlockSelection(el) : null) ?? lastSelectionRef.current;
 
       if (
@@ -2319,7 +2358,9 @@ export const MarkdownVisualEditor = forwardRef<
         e.stopPropagation();
         const removeIdx = Number(removeBtn.dataset.mdRemoveMedia);
         if (!Number.isNaN(removeIdx)) {
-          const blocks = parseMarkdownToBlocks(latestValueRef.current);
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
           const next = blocks.filter((_, idx) => idx !== removeIdx);
           const focusIdx = Math.max(0, Math.min(next.length - 1, removeIdx));
           applyBlocksUpdate(
@@ -2364,7 +2405,9 @@ export const MarkdownVisualEditor = forwardRef<
 
       // Clicking empty space below blocks ensures an editable trailing paragraph
       if (e.target === editableRef.current) {
-        const blocks = parseMarkdownToBlocks(latestValueRef.current);
+        const { visibleBlocks: blocks } = getSplitBlocks(
+          latestValueRef.current
+        );
         const last = blocks[blocks.length - 1];
         if (last && (last.type === 'media' || last.type === 'hr')) {
           e.preventDefault();
@@ -2395,7 +2438,9 @@ export const MarkdownVisualEditor = forwardRef<
           sel.start.offset === sel.end.offset);
 
       if (dist < 5 && isCollapsed) {
-        const blocks = parseMarkdownToBlocks(latestValueRef.current);
+        const { visibleBlocks: blocks } = getSplitBlocks(
+          latestValueRef.current
+        );
         const cur = blocks[pending.blockIdx];
         if (cur && cur.type === 'check') {
           const next = blocks.map((b, i) =>
