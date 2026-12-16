@@ -159,6 +159,19 @@ export interface UiDictionary {
   visualLargeTitle: string;
   visualClearLabel: string;
   visualClearTitle: string;
+  mdModeVisual: string;
+  mdModeSource: string;
+  mdModeVisualTitle: string;
+  mdModeSourceTitle: string;
+  mdBoldTitle: string;
+  mdClearTitle: string;
+  mdH1Title: string;
+  mdH2Title: string;
+  mdBulletTitle: string;
+  mdCheckTitle: string;
+  mdCodeTitle: string;
+  mdMediaRemoveTitle: string;
+  mdChecklistToggleTitle: string;
 
   // Bottom Square Action Bar
   bottomCopy: string;
@@ -485,6 +498,19 @@ const JA: UiDictionary = {
   visualLargeTitle: '選択文字を見た目だけ大きくする（保存ファイルはプレーンテキストのまま）',
   visualClearLabel: '解除',
   visualClearTitle: '選択範囲（未選択時は全体）の見た目書式を解除',
+  mdModeVisual: 'ビジュアル',
+  mdModeSource: 'ソース',
+  mdModeVisualTitle: '記号（# / - / **）を隠して見た目どおりに編集',
+  mdModeSourceTitle: 'Markdown記号（# / - / **）をそのまま表示して編集',
+  mdBoldTitle: '選択文字を太字にする（Ctrl+B / 保存時は ** で記録）',
+  mdClearTitle: '選択範囲または現在行の書式・見出し・箇条書きを解除',
+  mdH1Title: '現在行の見出し1 (H1) を切り替え',
+  mdH2Title: '現在行の見出し2 (H2) を切り替え',
+  mdBulletTitle: '現在行の箇条書きを切り替え',
+  mdCheckTitle: '現在行のチェックリストを切り替え',
+  mdCodeTitle: 'コードブロックを切り替え / 挿入',
+  mdMediaRemoveTitle: 'このメディア行を削除',
+  mdChecklistToggleTitle: 'クリックして完了状態を切り替え',
 
   bottomCopy: 'コピー',
   bottomClear: 'クリア',
@@ -804,6 +830,19 @@ const EN: UiDictionary = {
   visualLargeTitle: 'Visually enlarge selected text (saved file stays plain text)',
   visualClearLabel: 'CLEAR',
   visualClearTitle: 'Clear visual formatting on selection (or all if none selected)',
+  mdModeVisual: 'VISUAL',
+  mdModeSource: 'SOURCE',
+  mdModeVisualTitle: 'Edit cleanly without raw Markdown symbols (#, -, **)',
+  mdModeSourceTitle: 'Edit raw Markdown source symbols directly',
+  mdBoldTitle: 'Toggle bold (**text**) on selection (Ctrl+B)',
+  mdClearTitle: 'Clear inline formatting or reset block to plain paragraph',
+  mdH1Title: 'Toggle Heading 1 on current line',
+  mdH2Title: 'Toggle Heading 2 on current line',
+  mdBulletTitle: 'Toggle bullet list on current line',
+  mdCheckTitle: 'Toggle checklist on current line',
+  mdCodeTitle: 'Toggle or insert code block',
+  mdMediaRemoveTitle: 'Remove media block',
+  mdChecklistToggleTitle: 'Click to toggle checked state',
 
   bottomCopy: 'COPY',
   bottomClear: 'CLEAR',

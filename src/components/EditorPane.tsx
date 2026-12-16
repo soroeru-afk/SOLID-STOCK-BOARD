@@ -55,6 +55,11 @@ import {
   VisualTextEditor,
   VisualTextEditorHandle,
 } from './VisualTextEditor';
+import {
+  MarkdownVisualEditor,
+  MarkdownVisualEditorHandle,
+  MarkdownVisualSelectionInfo,
+} from './MarkdownVisualEditor';
 import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
 import {
   PRINT_FONT_OPTIONS,
@@ -212,6 +217,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     ref
   ) => {
     const bodyEditorRef = useRef<VisualTextEditorHandle | null>(null);
+    const mdEditorRef = useRef<MarkdownVisualEditorHandle | null>(null);
     const editWrapperRef = useRef<HTMLDivElement | null>(null);
     const previewScrollRef = useRef<HTMLDivElement | null>(null);
     const previewContentRef = useRef<HTMLDivElement | null>(null);
@@ -276,6 +282,19 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       activeBold: false,
       activeLarge: false,
     });
+    const [mdSelectionInfo, setMdSelectionInfo] =
+      useState<MarkdownVisualSelectionInfo>({
+        hasSelection: false,
+        activeBold: false,
+        activeBlockType: null,
+      });
+    const mdEditMode = settings.mdEditMode ?? 'visual';
+    const isMdVisualMode = Boolean(
+      item &&
+        item.extension === 'md' &&
+        !looksLikeHtmlContent(item.body) &&
+        mdEditMode === 'visual'
+    );
     const [confirmDeleteMediaPath, setConfirmDeleteMediaPath] = useState<
       string | null
     >(null);
@@ -384,6 +403,11 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             activeBold: false,
             activeLarge: false,
           });
+          setMdSelectionInfo({
+            hasSelection: false,
+            activeBold: false,
+            activeBlockType: null,
+          });
           onHistoryChange(false, false);
         }
       }
@@ -423,6 +447,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     const insertAtCursor = (snippet: string, selectOffset = 0) => {
       if (!item) return;
+      if (isMdVisualMode && mdEditorRef.current) {
+        mdEditorRef.current.insertMarkdown(snippet);
+        return;
+      }
       const el = bodyEditorRef.current;
       if (!el) {
         pushHistoryAndApply(item.body ? `${item.body}\n${snippet}` : snippet);
@@ -714,7 +742,6 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
       transformText(mode: 'case' | 'width' | 'kana') {
         if (!item) return;
-        const el = bodyEditorRef.current;
         const fn =
           mode === 'case'
             ? toggleCase
@@ -722,6 +749,13 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             ? toggleHalfFullWidth
             : toggleHiraganaKatakana;
 
+        if (isMdVisualMode && mdEditorRef.current?.hasTextSelection()) {
+          mdEditorRef.current.transformSelection(fn);
+          onStatusNotify(`TRANSFORM: ${mode.toUpperCase()}`);
+          return;
+        }
+
+        const el = bodyEditorRef.current;
         const sel = el?.getSelection();
         if (el && sel && sel.start !== sel.end) {
           const { start, end } = sel;
@@ -1298,6 +1332,11 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat'
     ) => {
       if (mode === 'chat') {
+        if (isMdVisualMode && mdEditorRef.current?.hasTextSelection()) {
+          mdEditorRef.current.transformSelection(formatChatLog);
+          onStatusNotify('CHAT FORMATTED (SELECTION)');
+          return;
+        }
         const el = bodyEditorRef.current;
         const sel = el?.getSelection();
         if (el && sel && sel.start !== sel.end) {
@@ -1887,44 +1926,145 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         {viewMode !== 'preview' && (
           <div className="no-print flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--border-strong)] bg-[var(--bg-panel)] px-3">
             <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+              {item.extension === 'md' && !isHtmlPreview && (
+                <>
+                  <div className="flex h-6 items-center border border-[var(--border-main)] bg-[var(--bg-surface)]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ mdEditMode: 'visual' })
+                      }
+                      title={dict.mdModeVisualTitle}
+                      className={`flex h-full items-center px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        mdEditMode === 'visual'
+                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {dict.mdModeVisual}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ mdEditMode: 'source' })
+                      }
+                      title={dict.mdModeSourceTitle}
+                      className={`flex h-full items-center border-l border-[var(--border-main)] px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        mdEditMode === 'source'
+                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {dict.mdModeSource}
+                    </button>
+                  </div>
+                  <span className="mx-1 h-4 w-px bg-[var(--border-main)]" />
+                </>
+              )}
+
               {item.extension === 'md' && (
                 <>
                   <button
                     type="button"
-                    onClick={() => insertAtCursor('\n# Heading\n')}
-                    className="flex items-center gap-1 border border-transparent px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] transition-colors"
+                    onMouseDown={(e) => {
+                      if (isMdVisualMode) e.preventDefault();
+                    }}
+                    onClick={() =>
+                      isMdVisualMode
+                        ? mdEditorRef.current?.toggleBlockType('h1')
+                        : insertAtCursor('\n# Heading\n')
+                    }
+                    title={isMdVisualMode ? dict.mdH1Title : undefined}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] transition-colors ${
+                      isMdVisualMode &&
+                      mdSelectionInfo.activeBlockType === 'h1'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-text)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
                     <Heading1 className="h-3.5 w-3.5" />
                     <span>{dict.h1Label}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => insertAtCursor('\n## Subheading\n')}
-                    className="flex items-center gap-1 border border-transparent px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] transition-colors"
+                    onMouseDown={(e) => {
+                      if (isMdVisualMode) e.preventDefault();
+                    }}
+                    onClick={() =>
+                      isMdVisualMode
+                        ? mdEditorRef.current?.toggleBlockType('h2')
+                        : insertAtCursor('\n## Subheading\n')
+                    }
+                    title={isMdVisualMode ? dict.mdH2Title : undefined}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] transition-colors ${
+                      isMdVisualMode &&
+                      mdSelectionInfo.activeBlockType === 'h2'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-text)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
                     <Heading2 className="h-3.5 w-3.5" />
                     <span>{dict.h2Label}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => insertAtCursor('\n- Item\n')}
-                    className="flex items-center gap-1 border border-transparent px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] transition-colors"
+                    onMouseDown={(e) => {
+                      if (isMdVisualMode) e.preventDefault();
+                    }}
+                    onClick={() =>
+                      isMdVisualMode
+                        ? mdEditorRef.current?.toggleBlockType('ul')
+                        : insertAtCursor('\n- Item\n')
+                    }
+                    title={isMdVisualMode ? dict.mdBulletTitle : undefined}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] transition-colors ${
+                      isMdVisualMode &&
+                      mdSelectionInfo.activeBlockType === 'ul'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-text)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
                     <List className="h-3.5 w-3.5" />
                     <span>{dict.bulletLabel}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => insertAtCursor('\n- [ ] Task\n')}
-                    className="flex items-center gap-1 border border-transparent px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] transition-colors"
+                    onMouseDown={(e) => {
+                      if (isMdVisualMode) e.preventDefault();
+                    }}
+                    onClick={() =>
+                      isMdVisualMode
+                        ? mdEditorRef.current?.toggleBlockType('check')
+                        : insertAtCursor('\n- [ ] Task\n')
+                    }
+                    title={isMdVisualMode ? dict.mdCheckTitle : undefined}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] transition-colors ${
+                      isMdVisualMode &&
+                      mdSelectionInfo.activeBlockType === 'check'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-text)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
                     <CheckSquare className="h-3.5 w-3.5" />
                     <span>{dict.checkLabel}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => insertAtCursor('\n```\n\n```\n', 5)}
-                    className="flex items-center gap-1 border border-transparent px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] transition-colors"
+                    onMouseDown={(e) => {
+                      if (isMdVisualMode) e.preventDefault();
+                    }}
+                    onClick={() =>
+                      isMdVisualMode
+                        ? mdEditorRef.current?.toggleBlockType('code')
+                        : insertAtCursor('\n```\n\n```\n', 5)
+                    }
+                    title={isMdVisualMode ? dict.mdCodeTitle : undefined}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] transition-colors ${
+                      isMdVisualMode &&
+                      mdSelectionInfo.activeBlockType === 'code'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] font-semibold text-[var(--btn-primary-text)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
                     <Code2 className="h-3.5 w-3.5" />
                     <span>{dict.codeLabel}</span>
@@ -1944,49 +2084,82 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
               <span className="mx-1 h-4 w-px bg-[var(--border-main)]" />
 
-              <button
-                type="button"
-                disabled={!selectionInfo.hasSelection}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleToggleVisualFormat('bold')}
-                title={dict.visualBoldTitle}
-                className={`flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
-                  selectionInfo.activeBold
-                    ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
-                }`}
-              >
-                <Bold className="h-3 w-3" />
-                <span>{dict.visualBoldLabel}</span>
-              </button>
+              {isMdVisualMode ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={!mdSelectionInfo.hasSelection}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => mdEditorRef.current?.toggleBold()}
+                    title={dict.mdBoldTitle}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
+                      mdSelectionInfo.activeBold
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                        : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <Bold className="h-3 w-3" />
+                    <span>{dict.visualBoldLabel}</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={!selectionInfo.hasSelection}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleToggleVisualFormat('large')}
-                title={dict.visualLargeTitle}
-                className={`flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
-                  selectionInfo.activeLarge
-                    ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
-                }`}
-              >
-                <Type className="h-3 w-3" />
-                <span>{dict.visualLargeLabel}</span>
-              </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => mdEditorRef.current?.clearFormatting()}
+                    title={dict.mdClearTitle}
+                    className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap"
+                  >
+                    <RemoveFormatting className="h-3 w-3" />
+                    <span>{dict.visualClearLabel}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={!selectionInfo.hasSelection}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleToggleVisualFormat('bold')}
+                    title={dict.visualBoldTitle}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
+                      selectionInfo.activeBold
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                        : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <Bold className="h-3 w-3" />
+                    <span>{dict.visualBoldLabel}</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={visualMarks.length === 0}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleClearVisualFormat}
-                title={dict.visualClearTitle}
-                className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap disabled:opacity-35"
-              >
-                <RemoveFormatting className="h-3 w-3" />
-                <span>{dict.visualClearLabel}</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={!selectionInfo.hasSelection}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleToggleVisualFormat('large')}
+                    title={dict.visualLargeTitle}
+                    className={`flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
+                      selectionInfo.activeLarge
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                        : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <Type className="h-3 w-3" />
+                    <span>{dict.visualLargeLabel}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={visualMarks.length === 0}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleClearVisualFormat}
+                    title={dict.visualClearTitle}
+                    className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap disabled:opacity-35"
+                  >
+                    <RemoveFormatting className="h-3 w-3" />
+                    <span>{dict.visualClearLabel}</span>
+                  </button>
+                </>
+              )}
 
               <span className="mx-1 h-4 w-px bg-[var(--border-main)]" />
 
@@ -2171,28 +2344,56 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       : ''
                   }`}
                 >
-                  <VisualTextEditor
-                    ref={bodyEditorRef}
-                    itemId={item.id}
-                    value={item.body}
-                    marks={visualMarks}
-                    fontSize={settings.fontSize}
-                    fontWeight={settings.fontWeight ?? 400}
-                    lineHeight={settings.lineHeight}
-                    inkOpacity={settings.inkOpacity ?? 100}
-                    fontClass={editorFontClass}
-                    isWhiteboard={isWhiteboard}
-                    highlightQuery={effectiveHighlightQuery}
-                    writingDirection={writingDirection}
-                    placeholder={dict.editorPlaceholder}
-                    jumpToStartTitle={dict.jumpToStartTitle}
-                    jumpToEndTitle={dict.jumpToEndTitle}
-                    onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
-                    onPasteMediaFiles={processMediaFiles}
-                    onUndo={performUndo}
-                    onRedo={performRedo}
-                    onSelectionInfoChange={setSelectionInfo}
-                  />
+                  {isMdVisualMode ? (
+                    <MarkdownVisualEditor
+                      ref={mdEditorRef}
+                      itemId={item.id}
+                      categoryName={item.categoryName}
+                      value={item.body}
+                      fontSize={settings.fontSize}
+                      fontWeight={settings.fontWeight ?? 400}
+                      lineHeight={settings.lineHeight}
+                      inkOpacity={settings.inkOpacity ?? 100}
+                      fontClass={editorFontClass}
+                      isWhiteboard={isWhiteboard}
+                      highlightQuery={effectiveHighlightQuery}
+                      writingDirection={writingDirection}
+                      placeholder={dict.editorPlaceholder}
+                      jumpToStartTitle={dict.jumpToStartTitle}
+                      jumpToEndTitle={dict.jumpToEndTitle}
+                      mediaRemoveTitle={dict.mdMediaRemoveTitle}
+                      checklistToggleTitle={dict.mdChecklistToggleTitle}
+                      resolveMediaUrl={resolveMediaUrl}
+                      onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
+                      onPasteMediaFiles={processMediaFiles}
+                      onUndo={performUndo}
+                      onRedo={performRedo}
+                      onSelectionInfoChange={setMdSelectionInfo}
+                    />
+                  ) : (
+                    <VisualTextEditor
+                      ref={bodyEditorRef}
+                      itemId={item.id}
+                      value={item.body}
+                      marks={visualMarks}
+                      fontSize={settings.fontSize}
+                      fontWeight={settings.fontWeight ?? 400}
+                      lineHeight={settings.lineHeight}
+                      inkOpacity={settings.inkOpacity ?? 100}
+                      fontClass={editorFontClass}
+                      isWhiteboard={isWhiteboard}
+                      highlightQuery={effectiveHighlightQuery}
+                      writingDirection={writingDirection}
+                      placeholder={dict.editorPlaceholder}
+                      jumpToStartTitle={dict.jumpToStartTitle}
+                      jumpToEndTitle={dict.jumpToEndTitle}
+                      onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
+                      onPasteMediaFiles={processMediaFiles}
+                      onUndo={performUndo}
+                      onRedo={performRedo}
+                      onSelectionInfoChange={setSelectionInfo}
+                    />
+                  )}
                 </div>
               )}
 

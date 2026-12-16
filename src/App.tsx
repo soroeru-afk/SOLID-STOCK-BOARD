@@ -117,6 +117,7 @@ const DEFAULT_SETTINGS: EditorSettings = {
   voiceRates: {},
   voicePitches: {},
   voiceVolumes: {},
+  mdEditMode: 'visual',
 };
 
 interface PaneWidths {
@@ -403,10 +404,12 @@ export default function App({ initialWorkspace }: AppProps) {
         );
       } else if (patch.writingDirection) {
         setPanelStatusMsg(`WRITING: ${patch.writingDirection.toUpperCase()}`);
-      } else if (patch.lang) {
-        setPanelStatusMsg(`LANGUAGE: ${patch.lang.toUpperCase()}`);
-      }
-      return next;
+    } else if (patch.lang) {
+      setPanelStatusMsg(`LANGUAGE: ${patch.lang.toUpperCase()}`);
+    } else if (patch.mdEditMode) {
+      setPanelStatusMsg(`MD MODE: ${patch.mdEditMode.toUpperCase()}`);
+    }
+    return next;
     });
   }, []);
 

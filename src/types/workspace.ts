@@ -60,6 +60,7 @@ export interface EditorSettings {
   voiceRates?: Record<string, number>;
   voicePitches?: Record<string, number>;
   voiceVolumes?: Record<string, number>;
+  mdEditMode?: 'visual' | 'source';
 }
 
 export interface CategoryEntry {
