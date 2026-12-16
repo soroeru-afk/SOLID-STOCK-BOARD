@@ -2029,6 +2029,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         {/* Square-Editor-Style Framed Canvas Area */}
         <div className="flex flex-1 min-h-0 overflow-hidden bg-[var(--bg-app)] p-3">
           <div
+            data-whiteboard={isWhiteboard ? 'true' : undefined}
             className={`flex flex-1 min-h-0 flex-col overflow-hidden border ${
               isWhiteboard
                 ? 'border-[var(--border-main)] bg-white text-[#000000]'

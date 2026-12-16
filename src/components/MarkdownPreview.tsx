@@ -549,6 +549,10 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         box-shadow: inset 0 -1px 0 ${whiteboardMode ? 'rgba(217, 119, 6, 0.34)' : 'rgba(245, 158, 11, 0.38)'};
         border-radius: 1px;
       }
+      ::-webkit-scrollbar { width: 5px; height: 5px; }
+      ::-webkit-scrollbar-track { background: ${whiteboardMode ? '#F5F6F7' : '#0F1216'}; }
+      ::-webkit-scrollbar-thumb { background: ${whiteboardMode ? '#DCDFE4' : '#262C36'}; border-radius: 0px; }
+      ::-webkit-scrollbar-thumb:hover { background: ${whiteboardMode ? '#C4C9D0' : '#363F4E'}; }
     </style>`;
 
     let srcDoc: string;
