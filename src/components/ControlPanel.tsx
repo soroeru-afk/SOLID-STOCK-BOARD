@@ -1187,19 +1187,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="button"
                     disabled={!hasActiveItem || !canUndo}
                     onClick={onUndo}
+                    title={dict.undoTitle}
                     className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] py-1.5 font-mono-tabular text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    <span>UNDO</span>
+                    <span>{dict.undoBtn}</span>
                   </button>
                   <button
                     type="button"
                     disabled={!hasActiveItem || !canRedo}
                     onClick={onRedo}
+                    title={dict.redoTitle}
                     className="flex items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-input)] py-1.5 font-mono-tabular text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
                   >
                     <RotateCw className="h-3 w-3" />
-                    <span>REDO</span>
+                    <span>{dict.redoBtn}</span>
                   </button>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
