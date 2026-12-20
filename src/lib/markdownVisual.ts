@@ -251,6 +251,135 @@ export function transformInlineTextRange(
   };
 }
 
+export function findVisibleInlineMatches(
+  content: string,
+  selStart: number,
+  selEnd: number,
+  query: string
+): Array<{ start: number; end: number }> {
+  if (!query || selStart >= selEnd) return [];
+  const vis = getInlineVisibleText(content);
+  const clampedStart = Math.max(0, Math.min(vis.length, selStart));
+  const clampedEnd = Math.max(clampedStart, Math.min(vis.length, selEnd));
+  if (clampedStart >= clampedEnd) return [];
+  const slice = vis.slice(clampedStart, clampedEnd);
+  const lowerSlice = slice.toLowerCase();
+  const lowerQ = query.toLowerCase();
+  if (!lowerQ) return [];
+  const matches: Array<{ start: number; end: number }> = [];
+  let from = 0;
+  while (from <= lowerSlice.length - lowerQ.length) {
+    const idx = lowerSlice.indexOf(lowerQ, from);
+    if (idx === -1) break;
+    matches.push({
+      start: clampedStart + idx,
+      end: clampedStart + idx + lowerQ.length,
+    });
+    from = idx + lowerQ.length;
+  }
+  return matches;
+}
+
+export function applyVisibleInlineReplacements(
+  content: string,
+  replacements: Array<{ start: number; end: number; replaceWith: string }>
+): { nextContent: string; delta: number } {
+  if (replacements.length === 0) {
+    return { nextContent: content, delta: 0 };
+  }
+  const tokens = parseInlineTokens(content);
+  const spans: Array<{ token: MdInlineToken; vStart: number; vEnd: number }> = [];
+  let cursor = 0;
+  for (const tok of tokens) {
+    const vStart = cursor;
+    const vEnd = cursor + tok.text.length;
+    spans.push({ token: { ...tok }, vStart, vEnd });
+    cursor = vEnd;
+  }
+
+  let totalDelta = 0;
+  const sorted = [...replacements].sort((a, b) => a.start - b.start);
+
+  for (let rIdx = sorted.length - 1; rIdx >= 0; rIdx--) {
+    const rep = sorted[rIdx];
+    totalDelta += rep.replaceWith.length - (rep.end - rep.start);
+
+    const overlapIndices: number[] = [];
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      if (sp.vEnd > rep.start && sp.vStart < rep.end) {
+        overlapIndices.push(i);
+      }
+    }
+    if (overlapIndices.length === 0) continue;
+
+    const firstIdx = overlapIndices[0];
+    const lastIdx = overlapIndices[overlapIndices.length - 1];
+    const firstSpan = spans[firstIdx];
+    const lastSpan = spans[lastIdx];
+
+    if (firstIdx === lastIdx) {
+      const localStart = rep.start - firstSpan.vStart;
+      const localEnd = rep.end - firstSpan.vStart;
+      firstSpan.token = {
+        ...firstSpan.token,
+        text:
+          firstSpan.token.text.slice(0, localStart) +
+          rep.replaceWith +
+          firstSpan.token.text.slice(localEnd),
+      };
+    } else {
+      const prefixLen = Math.max(0, rep.start - firstSpan.vStart);
+      const suffixStart = Math.max(0, rep.end - lastSpan.vStart);
+      const headText =
+        firstSpan.token.text.slice(0, prefixLen) + rep.replaceWith;
+      const tailText = lastSpan.token.text.slice(suffixStart);
+
+      firstSpan.token = { ...firstSpan.token, text: headText };
+      lastSpan.token = { ...lastSpan.token, text: tailText };
+      if (lastIdx - firstIdx > 1) {
+        spans.splice(firstIdx + 1, lastIdx - firstIdx - 1);
+      }
+    }
+  }
+
+  return {
+    nextContent: serializeInlineTokens(spans.map((s) => s.token)),
+    delta: totalDelta,
+  };
+}
+
+export function replaceVisibleInlineRange(
+  content: string,
+  selStart: number,
+  selEnd: number,
+  findQuery: string,
+  replaceWith: string
+): { nextContent: string; nextEnd: number; count: number } {
+  const matches = findVisibleInlineMatches(
+    content,
+    selStart,
+    selEnd,
+    findQuery
+  );
+  if (matches.length === 0) {
+    return { nextContent: content, nextEnd: selEnd, count: 0 };
+  }
+  const { nextContent, delta } = applyVisibleInlineReplacements(
+    content,
+    matches.map((m) => ({
+      start: m.start,
+      end: m.end,
+      replaceWith,
+    }))
+  );
+  return {
+    nextContent,
+    nextEnd: Math.max(selStart, selEnd + delta),
+    count: matches.length,
+  };
+}
+
 export function splitContentAtVisibleOffset(
   content: string,
   offset: number

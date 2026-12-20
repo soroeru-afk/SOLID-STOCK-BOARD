@@ -9,8 +9,10 @@ import React, {
 } from 'react';
 import { WritingDirection } from '../types/workspace';
 import {
+  applyVisibleInlineReplacements,
   clearInlineFormatRange,
   detectBlockShortcut,
+  findVisibleInlineMatches,
   getInlineVisibleText,
   getSelectionBoldState,
   MdBlock,
@@ -19,6 +21,7 @@ import {
   parseInlineTokens,
   parseMarkdownToBlocks,
   recomputeOlNumbers,
+  replaceVisibleInlineRange,
   serializeBlocksToMarkdown,
   sliceContentVisibleRange,
   splitContentAtVisibleOffset,
@@ -46,6 +49,14 @@ export interface MarkdownVisualEditorHandle {
   insertMarkdown: (snippet: string) => void;
   hasTextSelection: () => boolean;
   transformSelection: (fn: (text: string) => string) => boolean;
+  findNextInSelection: (query: string) => {
+    found: boolean;
+    index: number;
+    total: number;
+  };
+  replaceOneInSelection: (findQuery: string, replaceWith: string) => boolean;
+  replaceAllInSelection: (findQuery: string, replaceWith: string) => number;
+  resetSelectionFindCursor: () => void;
 }
 
 interface MarkdownVisualEditorProps {
@@ -61,6 +72,7 @@ interface MarkdownVisualEditorProps {
   fontClass: string;
   isWhiteboard: boolean;
   highlightQuery?: string;
+  showInactiveSelectionHighlight?: boolean;
   writingDirection?: WritingDirection;
   placeholder: string;
   jumpToStartTitle?: string;
@@ -594,6 +606,7 @@ export const MarkdownVisualEditor = forwardRef<
       fontClass,
       isWhiteboard,
       highlightQuery = '',
+      showInactiveSelectionHighlight = false,
       writingDirection = 'horizontal',
       placeholder,
       jumpToStartTitle = '一番前へ移動',
@@ -638,6 +651,17 @@ export const MarkdownVisualEditor = forwardRef<
       start: { blockIdx: 0, offset: 0 },
       end: { blockIdx: 0, offset: 0 },
     });
+    const [editorFocused, setEditorFocused] = useState(false);
+    const [inactiveSel, setInactiveSel] = useState<BlockSelection | null>(null);
+    const selFindCursorRef = useRef<{ blockIdx: number; offset: number } | null>(
+      null
+    );
+    const activeSelFindMatchRef = useRef<{
+      blockIdx: number;
+      start: number;
+      end: number;
+      query: string;
+    } | null>(null);
     const pendingCheckToggleRef = useRef<{
       blockIdx: number;
       x: number;
@@ -747,7 +771,8 @@ export const MarkdownVisualEditor = forwardRef<
       (
         nextBlocks: MdBlock[],
         nextSel: BlockSelection,
-        scrollIntoView = false
+        scrollIntoView = false,
+        focusEditor = true
       ) => {
         const normalizedVisible =
           nextBlocks.length > 0
@@ -760,10 +785,11 @@ export const MarkdownVisualEditor = forwardRef<
         );
         const nextMd = serializeBlocksToMarkdown(fullBlocks);
         lastSelectionRef.current = nextSel;
+        setInactiveSel(nextSel);
         pendingSelectionRef.current = {
           sel: nextSel,
           scrollIntoView,
-          forceFocus: true,
+          forceFocus: focusEditor,
         };
         emitSelectionInfo(nextSel, normalizedVisible);
         if (nextMd !== latestValueRef.current) {
@@ -781,6 +807,44 @@ export const MarkdownVisualEditor = forwardRef<
         const el = editableRef.current;
         if (!el || composingRef.current) return;
 
+        const { visibleBlocks: blocks } = splitSuppressedTitlePrefix(
+          parseMarkdownToBlocks(value),
+          documentTitle,
+          suppressDuplicateTitle
+        );
+
+        const getBlockVisLen = (b: MdBlock | undefined) => {
+          if (!b || b.type === 'hr' || b.type === 'media') return 0;
+          if (b.type === 'code') return b.content.length;
+          return getInlineVisibleText(b.content).length;
+        };
+
+        let activeScopeSel: BlockSelection | null = null;
+        if (
+          showInactiveSelectionHighlight &&
+          !editorFocused &&
+          inactiveSel &&
+          blocks.length > 0
+        ) {
+          const maxIdx = blocks.length - 1;
+          const sIdx = Math.max(0, Math.min(maxIdx, inactiveSel.start.blockIdx));
+          const eIdx = Math.max(sIdx, Math.min(maxIdx, inactiveSel.end.blockIdx));
+          const sOff = Math.max(
+            0,
+            Math.min(getBlockVisLen(blocks[sIdx]), inactiveSel.start.offset)
+          );
+          const eOff = Math.max(
+            0,
+            Math.min(getBlockVisLen(blocks[eIdx]), inactiveSel.end.offset)
+          );
+          if (sIdx < eIdx || (sIdx === eIdx && sOff < eOff)) {
+            activeScopeSel = {
+              start: { blockIdx: sIdx, offset: sOff },
+              end: { blockIdx: eIdx, offset: eOff },
+            };
+          }
+        }
+
         const trimmedQ = highlightQuery.trim().toLowerCase();
         const sig = JSON.stringify({
           value,
@@ -789,6 +853,7 @@ export const MarkdownVisualEditor = forwardRef<
           isWhiteboard,
           mediaUrlMap,
           suppressedTitle: suppressDuplicateTitle ? documentTitle : '',
+          activeScopeSel,
         });
 
         const itemSwitched = prevItemIdRef.current !== itemId;
@@ -814,60 +879,116 @@ export const MarkdownVisualEditor = forwardRef<
         prevItemIdRef.current = itemId;
         prevIsVerticalRef.current = isVertical;
 
-        const { visibleBlocks: blocks } = splitSuppressedTitlePrefix(
-          parseMarkdownToBlocks(value),
-          documentTitle,
-          suppressDuplicateTitle
-        );
         const frag = document.createDocumentFragment();
         const hitClass = isWhiteboard
           ? 'ssb-search-hit ssb-search-hit-wb'
           : 'ssb-search-hit ssb-search-hit-dark';
         let globalHitCounter = 0;
 
-        const appendHighlightedText = (parent: Node, text: string) => {
-          if (!trimmedQ || !text) {
+        const appendHighlightedText = (
+          parent: Node,
+          text: string,
+          visStart = 0,
+          blockScope: { start: number; end: number } | null = null
+        ) => {
+          const visEnd = visStart + text.length;
+          if (!text) return;
+          const ranges = trimmedQ ? findMatchRanges(text, highlightQuery) : [];
+          const hasScope = Boolean(
+            blockScope && blockScope.end > visStart && blockScope.start < visEnd
+          );
+
+          if (ranges.length === 0 && !hasScope) {
             parent.appendChild(document.createTextNode(text));
             return;
           }
-          const ranges = findMatchRanges(text, highlightQuery);
-          if (ranges.length === 0) {
-            parent.appendChild(document.createTextNode(text));
-            return;
-          }
-          let cursor = 0;
+
+          const cuts = new Set<number>([0, text.length]);
           for (const hr of ranges) {
-            if (hr.start > cursor) {
-              parent.appendChild(
-                document.createTextNode(text.slice(cursor, hr.start))
-              );
-            }
-            const hitSpan = document.createElement('span');
-            hitSpan.dataset.searchHit = 'true';
-            hitSpan.dataset.hitIndex = String(globalHitCounter++);
-            hitSpan.className = hitClass;
-            hitSpan.textContent = text.slice(hr.start, hr.end);
-            parent.appendChild(hitSpan);
-            cursor = hr.end;
+            cuts.add(Math.max(0, hr.start));
+            cuts.add(Math.min(text.length, hr.end));
           }
-          if (cursor < text.length) {
-            parent.appendChild(document.createTextNode(text.slice(cursor)));
+          if (hasScope && blockScope) {
+            cuts.add(Math.max(0, blockScope.start - visStart));
+            cuts.add(Math.min(text.length, blockScope.end - visStart));
+          }
+
+          const sortedCuts = Array.from(cuts).sort((a, b) => a - b);
+          const hitIndexByRange = new Map<number, number>();
+          ranges.forEach((_, i) => {
+            hitIndexByRange.set(i, globalHitCounter++);
+          });
+
+          for (let i = 0; i < sortedCuts.length - 1; i++) {
+            const a = sortedCuts[i];
+            const b = sortedCuts[i + 1];
+            if (a >= b) continue;
+
+            const sliceText = text.slice(a, b);
+            const rIdx = ranges.findIndex((hr) => hr.start <= a && b <= hr.end);
+            const inScope = Boolean(
+              hasScope &&
+                blockScope &&
+                visStart + a >= blockScope.start &&
+                visStart + b <= blockScope.end
+            );
+
+            let node: Node = document.createTextNode(sliceText);
+            if (rIdx !== -1) {
+              const hitSpan = document.createElement('span');
+              hitSpan.dataset.searchHit = 'true';
+              hitSpan.dataset.hitIndex = String(hitIndexByRange.get(rIdx) ?? 0);
+              hitSpan.className = hitClass;
+              hitSpan.appendChild(node);
+              node = hitSpan;
+            }
+            if (inScope) {
+              const selSpan = document.createElement('span');
+              selSpan.className = 'ssb-scope-selection';
+              selSpan.appendChild(node);
+              node = selSpan;
+            }
+            parent.appendChild(node);
           }
         };
 
         blocks.forEach((block, idx) => {
+          let blockScope: { start: number; end: number } | null = null;
+          let wholeEmptyBlockScoped = false;
+          if (
+            activeScopeSel &&
+            idx >= activeScopeSel.start.blockIdx &&
+            idx <= activeScopeSel.end.blockIdx
+          ) {
+            const visLen = getBlockVisLen(block);
+            const bStart =
+              idx === activeScopeSel.start.blockIdx
+                ? activeScopeSel.start.offset
+                : 0;
+            const bEnd =
+              idx === activeScopeSel.end.blockIdx
+                ? activeScopeSel.end.offset
+                : visLen;
+            if (bStart < bEnd) {
+              blockScope = { start: bStart, end: bEnd };
+            } else if (idx < activeScopeSel.end.blockIdx) {
+              wholeEmptyBlockScoped = true;
+            }
+          }
+
           if (block.type === 'code') {
             const pre = document.createElement('pre');
             pre.className = 'md-vis-block';
             pre.dataset.mdIdx = String(idx);
             pre.dataset.mdType = 'code';
             if (block.lang) pre.dataset.mdLang = block.lang;
+            if (wholeEmptyBlockScoped) pre.dataset.mdScopeSelected = 'true';
             if (!block.content) {
               const br = document.createElement('br');
               br.dataset.sentinel = 'true';
               pre.appendChild(br);
             } else {
-              appendHighlightedText(pre, block.content);
+              appendHighlightedText(pre, block.content, 0, blockScope);
               if (block.content.endsWith('\n')) {
                 const br = document.createElement('br');
                 br.dataset.sentinel = 'true';
@@ -940,6 +1061,9 @@ export const MarkdownVisualEditor = forwardRef<
           div.className = 'md-vis-block';
           div.dataset.mdIdx = String(idx);
           div.dataset.mdType = block.type;
+          if (wholeEmptyBlockScoped) {
+            div.dataset.mdScopeSelected = 'true';
+          }
 
           if (
             block.type === 'ul' ||
@@ -972,6 +1096,7 @@ export const MarkdownVisualEditor = forwardRef<
             br.dataset.sentinel = 'true';
             div.appendChild(br);
           } else {
+            let tokVisOffset = 0;
             for (const tok of tokens) {
               if (tok.linkHref) {
                 const a = document.createElement('a');
@@ -980,29 +1105,30 @@ export const MarkdownVisualEditor = forwardRef<
                 a.href = tok.linkHref;
                 a.className = 'md-vis-inline-link';
                 a.title = tok.linkHref;
-                appendHighlightedText(a, tok.text);
+                appendHighlightedText(a, tok.text, tokVisOffset, blockScope);
                 div.appendChild(a);
               } else if (tok.code) {
                 const code = document.createElement('code');
                 code.dataset.mdInline = 'code';
                 code.className = 'md-vis-inline-code';
-                appendHighlightedText(code, tok.text);
+                appendHighlightedText(code, tok.text, tokVisOffset, blockScope);
                 div.appendChild(code);
               } else if (tok.bold) {
                 const strong = document.createElement('strong');
                 strong.dataset.mdInline = 'bold';
                 strong.className = 'md-vis-inline-bold';
-                appendHighlightedText(strong, tok.text);
+                appendHighlightedText(strong, tok.text, tokVisOffset, blockScope);
                 div.appendChild(strong);
               } else if (tok.italic) {
                 const em = document.createElement('em');
                 em.dataset.mdInline = 'italic';
                 em.className = 'md-vis-inline-italic';
-                appendHighlightedText(em, tok.text);
+                appendHighlightedText(em, tok.text, tokVisOffset, blockScope);
                 div.appendChild(em);
               } else {
-                appendHighlightedText(div, tok.text);
+                appendHighlightedText(div, tok.text, tokVisOffset, blockScope);
               }
+              tokVisOffset += tok.text.length;
             }
           }
 
@@ -1021,6 +1147,9 @@ export const MarkdownVisualEditor = forwardRef<
             end: { blockIdx: 0, offset: 0 },
           };
           lastSelectionRef.current = zeroSel;
+          setInactiveSel(null);
+          selFindCursorRef.current = null;
+          activeSelFindMatchRef.current = null;
           updateMarkerSelectionHighlight(el, null, blocks);
           emitSelectionInfo(zeroSel, blocks);
         } else if (pendingSelectionRef.current) {
@@ -1032,9 +1161,33 @@ export const MarkdownVisualEditor = forwardRef<
             lastSelectionRef.current = p.sel;
             updateMarkerSelectionHighlight(el, p.sel, blocks);
             emitSelectionInfo(p.sel, blocks);
+          } else {
+            lastSelectionRef.current = p.sel;
+            emitSelectionInfo(p.sel, blocks);
           }
         } else if (document.activeElement === el) {
           updateMarkerSelectionHighlight(el, getBlockSelection(el), blocks);
+        } else {
+          const maxIdx = Math.max(0, blocks.length - 1);
+          const cur = lastSelectionRef.current;
+          const csIdx = Math.max(0, Math.min(maxIdx, cur.start.blockIdx));
+          const ceIdx = Math.max(csIdx, Math.min(maxIdx, cur.end.blockIdx));
+          const csOff = Math.max(0, Math.min(getBlockVisLen(blocks[csIdx]), cur.start.offset));
+          const ceOff = Math.max(0, Math.min(getBlockVisLen(blocks[ceIdx]), cur.end.offset));
+          if (
+            csIdx !== cur.start.blockIdx ||
+            ceIdx !== cur.end.blockIdx ||
+            csOff !== cur.start.offset ||
+            ceOff !== cur.end.offset
+          ) {
+            const clamped: BlockSelection = {
+              start: { blockIdx: csIdx, offset: csOff },
+              end: { blockIdx: ceIdx, offset: ceOff },
+            };
+            lastSelectionRef.current = clamped;
+            setInactiveSel(clamped);
+            emitSelectionInfo(clamped, blocks);
+          }
         }
         requestAnimationFrame(measureScroll);
       },
@@ -1044,6 +1197,9 @@ export const MarkdownVisualEditor = forwardRef<
         suppressDuplicateTitle,
         fontSize,
         highlightQuery,
+        showInactiveSelectionHighlight,
+        editorFocused,
+        inactiveSel,
         isWhiteboard,
         mediaUrlMap,
         itemId,
@@ -1384,6 +1540,317 @@ export const MarkdownVisualEditor = forwardRef<
           });
           return true;
         },
+        resetSelectionFindCursor() {
+          selFindCursorRef.current = null;
+          activeSelFindMatchRef.current = null;
+        },
+        findNextInSelection(query: string) {
+          if (!query) return { found: false, index: 0, total: 0 };
+          const sel = getActiveSelection();
+          if (
+            sel.start.blockIdx === sel.end.blockIdx &&
+            sel.start.offset >= sel.end.offset
+          ) {
+            return { found: false, index: 0, total: 0 };
+          }
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
+          const trimmed = query.trim();
+          const effectiveQ = trimmed || query;
+          const lowerQ = effectiveQ.toLowerCase();
+          const matches: Array<{ blockIdx: number; start: number; end: number }> =
+            [];
+
+          for (
+            let idx = sel.start.blockIdx;
+            idx <= Math.min(blocks.length - 1, sel.end.blockIdx);
+            idx++
+          ) {
+            const b = blocks[idx];
+            if (!b || b.type === 'hr' || b.type === 'media') continue;
+            if (b.type === 'code') {
+              const start = idx === sel.start.blockIdx ? sel.start.offset : 0;
+              const end =
+                idx === sel.end.blockIdx ? sel.end.offset : b.content.length;
+              if (start >= end) continue;
+              const sliceLower = b.content.slice(start, end).toLowerCase();
+              let from = 0;
+              while (from <= sliceLower.length - lowerQ.length) {
+                const foundAt = sliceLower.indexOf(lowerQ, from);
+                if (foundAt === -1) break;
+                matches.push({
+                  blockIdx: idx,
+                  start: start + foundAt,
+                  end: start + foundAt + lowerQ.length,
+                });
+                from = foundAt + lowerQ.length;
+              }
+            } else {
+              const visLen = getInlineVisibleText(b.content).length;
+              const start = idx === sel.start.blockIdx ? sel.start.offset : 0;
+              const end = idx === sel.end.blockIdx ? sel.end.offset : visLen;
+              if (start >= end) continue;
+              const blockMatches = findVisibleInlineMatches(
+                b.content,
+                start,
+                end,
+                effectiveQ
+              );
+              for (const m of blockMatches) {
+                matches.push({ blockIdx: idx, start: m.start, end: m.end });
+              }
+            }
+          }
+
+          if (matches.length === 0) {
+            selFindCursorRef.current = null;
+            activeSelFindMatchRef.current = null;
+            return { found: false, index: 0, total: 0 };
+          }
+
+          const cur = selFindCursorRef.current;
+          let matchIdx = 0;
+          if (cur) {
+            const nextIdx = matches.findIndex(
+              (m) =>
+                m.blockIdx > cur.blockIdx ||
+                (m.blockIdx === cur.blockIdx && m.start >= cur.offset)
+            );
+            matchIdx = nextIdx === -1 ? 0 : nextIdx;
+          }
+
+          const target = matches[matchIdx];
+          selFindCursorRef.current = {
+            blockIdx: target.blockIdx,
+            offset: target.end,
+          };
+          activeSelFindMatchRef.current = {
+            blockIdx: target.blockIdx,
+            start: target.start,
+            end: target.end,
+            query,
+          };
+
+          requestAnimationFrame(() => {
+            const root = editableRef.current;
+            if (!root) return;
+            const blockEl = root.querySelector<HTMLElement>(
+              `.md-vis-block[data-md-idx="${target.blockIdx}"]`
+            );
+            if (!blockEl) return;
+            const hits = Array.from(
+              blockEl.querySelectorAll<HTMLElement>('[data-search-hit="true"]')
+            );
+            const scrollEl = hits[0] ?? blockEl;
+            scrollEl.scrollIntoView({
+              block: 'center',
+              inline: 'center',
+              behavior: 'smooth',
+            });
+          });
+
+          return { found: true, index: matchIdx, total: matches.length };
+        },
+        replaceOneInSelection(findQuery: string, replaceWith: string): boolean {
+          if (!findQuery) return false;
+          const sel = getActiveSelection();
+          if (
+            sel.start.blockIdx === sel.end.blockIdx &&
+            sel.start.offset >= sel.end.offset
+          ) {
+            return false;
+          }
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
+          const trimmed = findQuery.trim();
+          const effectiveQ = trimmed || findQuery;
+          const lowerQ = effectiveQ.toLowerCase();
+
+          const matches: Array<{ blockIdx: number; start: number; end: number }> =
+            [];
+          for (
+            let idx = sel.start.blockIdx;
+            idx <= Math.min(blocks.length - 1, sel.end.blockIdx);
+            idx++
+          ) {
+            const b = blocks[idx];
+            if (!b || b.type === 'hr' || b.type === 'media') continue;
+            if (b.type === 'code') {
+              const start = idx === sel.start.blockIdx ? sel.start.offset : 0;
+              const end =
+                idx === sel.end.blockIdx ? sel.end.offset : b.content.length;
+              if (start >= end) continue;
+              const sliceLower = b.content.slice(start, end).toLowerCase();
+              let from = 0;
+              while (from <= sliceLower.length - lowerQ.length) {
+                const foundAt = sliceLower.indexOf(lowerQ, from);
+                if (foundAt === -1) break;
+                matches.push({
+                  blockIdx: idx,
+                  start: start + foundAt,
+                  end: start + foundAt + lowerQ.length,
+                });
+                from = foundAt + lowerQ.length;
+              }
+            } else {
+              const visLen = getInlineVisibleText(b.content).length;
+              const start = idx === sel.start.blockIdx ? sel.start.offset : 0;
+              const end = idx === sel.end.blockIdx ? sel.end.offset : visLen;
+              if (start >= end) continue;
+              for (const m of findVisibleInlineMatches(
+                b.content,
+                start,
+                end,
+                effectiveQ
+              )) {
+                matches.push({ blockIdx: idx, start: m.start, end: m.end });
+              }
+            }
+          }
+
+          if (matches.length === 0) return false;
+
+          let target = matches[0];
+          const active = activeSelFindMatchRef.current;
+          if (
+            active &&
+            (active.query.trim() || active.query).toLowerCase() === lowerQ
+          ) {
+            const exact = matches.find(
+              (m) =>
+                m.blockIdx === active.blockIdx &&
+                m.start === active.start &&
+                m.end === active.end
+            );
+            if (exact) {
+              target = exact;
+            }
+          } else if (selFindCursorRef.current) {
+            const cur = selFindCursorRef.current;
+            const after = matches.find(
+              (m) =>
+                m.blockIdx > cur.blockIdx ||
+                (m.blockIdx === cur.blockIdx && m.start >= cur.offset)
+            );
+            if (after) target = after;
+          }
+
+          const delta = replaceWith.length - (target.end - target.start);
+          const nextEndOffset =
+            target.blockIdx === sel.end.blockIdx
+              ? Math.max(
+                  target.blockIdx === sel.start.blockIdx ? sel.start.offset : 0,
+                  sel.end.offset + delta
+                )
+              : sel.end.offset;
+
+          const nextBlocks = blocks.map((b, idx) => {
+            if (idx !== target.blockIdx) return b;
+            if (b.type === 'code') {
+              return {
+                ...b,
+                content:
+                  b.content.slice(0, target.start) +
+                  replaceWith +
+                  b.content.slice(target.end),
+              };
+            }
+            const res = applyVisibleInlineReplacements(b.content, [
+              {
+                start: target.start,
+                end: target.end,
+                replaceWith,
+              },
+            ]);
+            return { ...b, content: res.nextContent };
+          });
+
+          const nextSel: BlockSelection = {
+            start: sel.start,
+            end: { blockIdx: sel.end.blockIdx, offset: nextEndOffset },
+          };
+          selFindCursorRef.current = {
+            blockIdx: target.blockIdx,
+            offset: target.start + replaceWith.length,
+          };
+          activeSelFindMatchRef.current = null;
+
+          applyBlocksUpdate(nextBlocks, nextSel, false, false);
+          return true;
+        },
+        replaceAllInSelection(findQuery: string, replaceWith: string): number {
+          if (!findQuery) return 0;
+          const sel = getActiveSelection();
+          if (
+            sel.start.blockIdx === sel.end.blockIdx &&
+            sel.start.offset >= sel.end.offset
+          ) {
+            return 0;
+          }
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
+          const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const regex = new RegExp(escaped, 'gi');
+
+          let totalCount = 0;
+          let nextEndOffset = sel.end.offset;
+
+          const nextBlocks = blocks.map((b, idx) => {
+            if (idx < sel.start.blockIdx || idx > sel.end.blockIdx) return b;
+            if (b.type === 'hr' || b.type === 'media') return b;
+            if (b.type === 'code') {
+              const start = idx === sel.start.blockIdx ? sel.start.offset : 0;
+              const end =
+                idx === sel.end.blockIdx ? sel.end.offset : b.content.length;
+              if (start >= end) return b;
+              const slice = b.content.slice(start, end);
+              const matches = slice.match(regex);
+              const count = matches ? matches.length : 0;
+              if (count === 0) return b;
+              totalCount += count;
+              const replaced = slice.replace(regex, () => replaceWith);
+              if (idx === sel.end.blockIdx) {
+                nextEndOffset = start + replaced.length;
+              }
+              return {
+                ...b,
+                content:
+                  b.content.slice(0, start) + replaced + b.content.slice(end),
+              };
+            }
+            const visLen = getInlineVisibleText(b.content).length;
+            const start = idx === sel.start.blockIdx ? sel.start.offset : 0;
+            const end = idx === sel.end.blockIdx ? sel.end.offset : visLen;
+            if (start >= end) return b;
+            const res = replaceVisibleInlineRange(
+              b.content,
+              start,
+              end,
+              findQuery,
+              replaceWith
+            );
+            if (res.count === 0) return b;
+            totalCount += res.count;
+            if (idx === sel.end.blockIdx) {
+              nextEndOffset = res.nextEnd;
+            }
+            return { ...b, content: res.nextContent };
+          });
+
+          if (totalCount === 0) return 0;
+
+          const nextSel: BlockSelection = {
+            start: sel.start,
+            end: { blockIdx: sel.end.blockIdx, offset: nextEndOffset },
+          };
+          selFindCursorRef.current = null;
+          activeSelFindMatchRef.current = null;
+          applyBlocksUpdate(nextBlocks, nextSel, false, false);
+          return totalCount;
+        },
       }),
       [
         applyBlocksUpdate,
@@ -1395,6 +1862,12 @@ export const MarkdownVisualEditor = forwardRef<
         toggleBoldAction,
       ]
     );
+
+    useEffect(() => {
+      if (showInactiveSelectionHighlight && !editorFocused) {
+        setInactiveSel(lastSelectionRef.current);
+      }
+    }, [showInactiveSelectionHighlight, editorFocused]);
 
     const commitFromDom = () => {
       const el = editableRef.current;
@@ -1465,6 +1938,7 @@ export const MarkdownVisualEditor = forwardRef<
           suppressedTitle: latestSuppressTitleRef.current
             ? latestTitleRef.current
             : '',
+          activeScopeSel: null,
         });
       } else {
         pendingSelectionRef.current = { sel };
@@ -2512,7 +2986,12 @@ export const MarkdownVisualEditor = forwardRef<
           }}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
-          onBlur={() => updateMarkerSelectionHighlight(editableRef.current, null)}
+          onFocus={() => setEditorFocused(true)}
+          onBlur={() => {
+            setEditorFocused(false);
+            setInactiveSel(lastSelectionRef.current);
+            updateMarkerSelectionHighlight(editableRef.current, null);
+          }}
           onScroll={(e) => {
             if (isVertical && e.currentTarget.scrollTop !== 0) {
               e.currentTarget.scrollTop = 0;

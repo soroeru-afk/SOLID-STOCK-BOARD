@@ -33,6 +33,8 @@ export interface UiDictionary {
   workspaceDisconnectAction: string;
   workspaceModeHint: string;
   newItem: string;
+  reloadApp: string;
+  reloadAppTitle: string;
   fullscreenEnter: string;
   fullscreenExit: string;
   openInNewTab: string;
@@ -216,6 +218,14 @@ export interface UiDictionary {
   notFoundNotice: string;
   replacedOneNotice: string;
   replacedCountSuffix: string;
+  findScopeLabel: string;
+  findScopeAll: string;
+  findScopeSelection: string;
+  findScopeAllTitle: string;
+  findScopeSelectionTitle: string;
+  findSelectionEmptyNotice: string;
+  findSelectionActiveHint: string;
+  findSelectionMissingHint: string;
   secTypography: string;
   fontFamilyLabel: string;
   fontSizeLabel: string;
@@ -369,6 +379,8 @@ const JA: UiDictionary = {
   workspaceDisconnectAction: '接続を解除して通常保存へ戻る',
   workspaceModeHint: '作業フォルダ接続中は選択フォルダ内のファイルを直接読み書きします。解除するとブラウザ内保存データへ戻ります。',
   newItem: '新規作成',
+  reloadApp: 'アプリ全体を再読み込み',
+  reloadAppTitle: '編集内容を保存してアプリ全体を再読み込み',
   fullscreenEnter: 'フルスクリーン表示',
   fullscreenExit: 'フルスクリーン解除',
   openInNewTab: '別タブで開く',
@@ -553,6 +565,14 @@ const JA: UiDictionary = {
   notFoundNotice: '該当なし',
   replacedOneNotice: '1件置換',
   replacedCountSuffix: '件置換',
+  findScopeLabel: '範囲',
+  findScopeAll: '全体',
+  findScopeSelection: '選択範囲',
+  findScopeAllTitle: 'ノート本文全体を対象に検索・置換',
+  findScopeSelectionTitle: 'エディタで選択した範囲内のみを対象に検索・置換',
+  findSelectionEmptyNotice: '範囲未選択',
+  findSelectionActiveHint: '選択範囲内のみ対象',
+  findSelectionMissingHint: 'エディタで範囲を選択してください',
   secTypography: '06. 文字設定',
   fontFamilyLabel: 'フォント種類',
   fontSizeLabel: '文字サイズ',
@@ -701,6 +721,8 @@ const EN: UiDictionary = {
   workspaceDisconnectAction: 'Unlink & Return to Browser Storage',
   workspaceModeHint: 'When linked, edits write directly to the selected folder. Unlinking returns to browser-local storage without deleting any files.',
   newItem: 'NEW FILE',
+  reloadApp: 'Reload App',
+  reloadAppTitle: 'Save pending edits and reload entire app',
   fullscreenEnter: 'Fullscreen',
   fullscreenExit: 'Exit Fullscreen',
   openInNewTab: 'Open in New Tab',
@@ -885,6 +907,14 @@ const EN: UiDictionary = {
   notFoundNotice: 'NONE',
   replacedOneNotice: '1 REPLACED',
   replacedCountSuffix: ' REPLACED',
+  findScopeLabel: 'SCOPE',
+  findScopeAll: 'ALL',
+  findScopeSelection: 'SELECTION',
+  findScopeAllTitle: 'Find & replace across the entire note',
+  findScopeSelectionTitle: 'Find & replace only within the selected text range',
+  findSelectionEmptyNotice: 'NO SEL',
+  findSelectionActiveHint: 'Scoped to selection',
+  findSelectionMissingHint: 'Select text in editor first',
   secTypography: '06. TYPOGRAPHY',
   fontFamilyLabel: 'FONT FAMILY',
   fontSizeLabel: 'FONT SIZE',

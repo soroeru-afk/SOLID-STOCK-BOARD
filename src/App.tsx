@@ -8,6 +8,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  RotateCw,
   Search,
   Unplug,
   X,
@@ -64,7 +65,11 @@ import {
 } from './lib/backup';
 import { CategoryPane } from './components/CategoryPane';
 import { ItemListPane } from './components/ItemListPane';
-import { EditorPane, EditorPaneHandle } from './components/EditorPane';
+import {
+  EditorPane,
+  EditorPaneHandle,
+  FindReplaceScope,
+} from './components/EditorPane';
 import { ControlPanel } from './components/ControlPanel';
 import { BackupCompareModal } from './components/BackupCompareModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -214,6 +219,8 @@ export default function App({ initialWorkspace }: AppProps) {
   const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
   const [panelFindQuery, setPanelFindQuery] = useState('');
   const [panelFindActive, setPanelFindActive] = useState(false);
+  const [findScope, setFindScope] = useState<FindReplaceScope>('all');
+  const [editorHasSelection, setEditorHasSelection] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ItemStatus | 'すべて'>('すべて');
   const [sortOption, setSortOption] = useState<SortOption>('manual');
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
@@ -266,6 +273,7 @@ export default function App({ initialWorkspace }: AppProps) {
   });
   const [viewMode, setViewMode] = useState<EditorViewMode>('preview');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isReloading, setIsReloading] = useState(false);
 
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -2457,6 +2465,22 @@ export default function App({ initialWorkspace }: AppProps) {
     }
   };
 
+  const handleReloadApp = async () => {
+    if (isReloading) return;
+    setIsReloading(true);
+    try {
+      const saveResult = await flushPendingSave();
+      if (saveResult && 'error' in saveResult) {
+        setIsReloading(false);
+        return;
+      }
+    } catch {
+      setIsReloading(false);
+      return;
+    }
+    window.location.reload();
+  };
+
   const sortItemsList = useCallback(
     (list: WorkspaceItem[], mode: SortOption, categoryName: string | null) => {
       const rankMap = new Map<string, number>();
@@ -3111,6 +3135,19 @@ export default function App({ initialWorkspace }: AppProps) {
 
           <PWAInstallButton lang={settings.lang} />
 
+          <button
+            type="button"
+            onClick={() => void handleReloadApp()}
+            disabled={isReloading}
+            title={dict.reloadAppTitle}
+            aria-label={dict.reloadApp}
+            className="flex h-7 w-7 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-50 shrink-0"
+          >
+            <RotateCw
+              className={`h-3.5 w-3.5 ${isReloading ? 'animate-spin' : ''}`}
+            />
+          </button>
+
           <a
             href={window.location.href}
             target="_blank"
@@ -3296,6 +3333,7 @@ export default function App({ initialWorkspace }: AppProps) {
           searchQuery={searchQuery}
           panelFindQuery={panelFindQuery}
           panelFindActive={panelFindActive}
+          findScope={findScope}
           ttsVoices={ttsVoices}
           onCheckLocalEdge={handleCheckLocalEdge}
           activeItemMark={selectedItem ? getItemMark(selectedItem) : null}
@@ -3321,6 +3359,7 @@ export default function App({ initialWorkspace }: AppProps) {
           canRedo={canRedo}
           onHistoryChange={handleHistoryChange}
           onStatusNotify={setPanelStatusMsg}
+          onEditorSelectionChange={setEditorHasSelection}
         />
 
         {/* Resizer 3: Editor <-> ControlPanel (only when panel is open) */}
@@ -3357,6 +3396,12 @@ export default function App({ initialWorkspace }: AppProps) {
             }
             editorRef.current?.resetFindCursor();
           }}
+          findScope={findScope}
+          onFindScopeChange={(scope) => {
+            setFindScope(scope);
+            editorRef.current?.resetFindCursor();
+          }}
+          hasEditorSelection={editorHasSelection}
           onClearFind={() => {
             setPanelFindQuery('');
             setPanelFindActive(false);
@@ -3366,7 +3411,7 @@ export default function App({ initialWorkspace }: AppProps) {
             setPanelFindQuery(q);
             setPanelFindActive(true);
             return (
-              editorRef.current?.findNext(q) ?? {
+              editorRef.current?.findNext(q, findScope) ?? {
                 found: false,
                 index: 0,
                 total: 0,
@@ -3376,9 +3421,11 @@ export default function App({ initialWorkspace }: AppProps) {
           onReplaceOne={(f, r) => {
             setPanelFindQuery(f);
             setPanelFindActive(true);
-            return editorRef.current?.replaceOne(f, r) ?? false;
+            return editorRef.current?.replaceOne(f, r, findScope) ?? false;
           }}
-          onReplaceAll={(f, r) => editorRef.current?.replaceAll(f, r) ?? 0}
+          onReplaceAll={(f, r) =>
+            editorRef.current?.replaceAll(f, r, findScope) ?? 0
+          }
           backupBusy={backupBusy}
           onExportBackup={() => void handleExportBackup()}
           onImportBackup={handleTriggerImportBackup}

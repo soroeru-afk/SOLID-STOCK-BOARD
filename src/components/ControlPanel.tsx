@@ -45,7 +45,7 @@ import {
   TtsVoiceOption,
   updateLocalEdgeTtsVolume,
 } from '../lib/localEdgeTts';
-import { FindNextResult } from './EditorPane';
+import { FindNextResult, FindReplaceScope } from './EditorPane';
 
 type PanelSectionId =
   | 'status'
@@ -139,6 +139,9 @@ interface ControlPanelProps {
   onInsertDivider: (divider: string) => void;
   findQuery: string;
   onFindQueryChange: (query: string) => void;
+  findScope: FindReplaceScope;
+  onFindScopeChange: (scope: FindReplaceScope) => void;
+  hasEditorSelection: boolean;
   onClearFind: () => void;
   onFindNext: (query: string) => FindNextResult;
   onReplaceOne: (findQuery: string, replaceWith: string) => boolean;
@@ -175,6 +178,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onInsertDivider,
   findQuery,
   onFindQueryChange,
+  findScope,
+  onFindScopeChange,
+  hasEditorSelection,
   onClearFind,
   onFindNext,
   onReplaceOne,
@@ -1244,6 +1250,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
         const runFindNext = () => {
           if (!hasActiveItem || !findQuery) return;
+          if (findScope === 'selection' && !hasEditorSelection) {
+            setFindNotice(dict.findSelectionEmptyNotice);
+            return;
+          }
           const res = onFindNext(findQuery);
           setFindNotice(
             res.found ? `${res.index + 1}/${res.total}` : dict.notFoundNotice
@@ -1264,6 +1274,60 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             )}
             {!isCollapsed && (
               <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-8 shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                    {dict.findScopeLabel}
+                  </span>
+                  <div className="grid flex-1 grid-cols-2 border border-[var(--border-main)] bg-[var(--bg-surface)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onFindScopeChange('all');
+                        setFindNotice(null);
+                      }}
+                      title={dict.findScopeAllTitle}
+                      aria-pressed={findScope === 'all'}
+                      className={`py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                        findScope === 'all'
+                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {dict.findScopeAll}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onFindScopeChange('selection');
+                        setFindNotice(null);
+                      }}
+                      title={dict.findScopeSelectionTitle}
+                      aria-pressed={findScope === 'selection'}
+                      className={`border-l border-[var(--border-main)] py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                        findScope === 'selection'
+                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {dict.findScopeSelection}
+                    </button>
+                  </div>
+                </div>
+                {findScope === 'selection' && (
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 font-mono-tabular text-[10px]">
+                    <span
+                      className={
+                        hasEditorSelection
+                          ? 'font-medium text-[var(--accent)]'
+                          : 'text-[var(--text-muted)]'
+                      }
+                    >
+                      {hasEditorSelection
+                        ? dict.findSelectionActiveHint
+                        : dict.findSelectionMissingHint}
+                    </span>
+                  </div>
+                )}
                 <div
                   className="flex items-center gap-1.5"
                   onDragEnter={(e) => {
@@ -1399,6 +1463,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="button"
                     disabled={!hasActiveItem || !findQuery}
                     onClick={() => {
+                      if (findScope === 'selection' && !hasEditorSelection) {
+                        setFindNotice(dict.findSelectionEmptyNotice);
+                        return;
+                      }
                       const ok = onReplaceOne(findQuery, replaceQuery);
                       setFindNotice(
                         ok ? dict.replacedOneNotice : dict.notFoundNotice
@@ -1412,6 +1480,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="button"
                     disabled={!hasActiveItem || !findQuery}
                     onClick={() => {
+                      if (findScope === 'selection' && !hasEditorSelection) {
+                        setFindNotice(dict.findSelectionEmptyNotice);
+                        return;
+                      }
                       const count = onReplaceAll(findQuery, replaceQuery);
                       setFindNotice(`${count}${dict.replacedCountSuffix}`);
                     }}

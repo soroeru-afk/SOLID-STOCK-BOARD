@@ -228,6 +228,25 @@ span.ssb-search-hit[data-active-hit="true"] {
   outline: 1px solid rgba(17, 17, 17, 0.45);
 }
 
+/* Kept selection highlight when Find/Replace is scoped to selection while unfocused */
+span.ssb-scope-selection {
+  background-color: rgba(37, 99, 235, 0.24);
+  box-shadow: inset 0 -1px 0 rgba(37, 99, 235, 0.45);
+}
+
+[data-theme="mono"] span.ssb-scope-selection {
+  background-color: rgba(75, 85, 99, 0.22);
+  box-shadow: inset 0 -1px 0 rgba(75, 85, 99, 0.45);
+}
+
+.md-vis-block[data-md-scope-selected="true"] {
+  background-color: rgba(37, 99, 235, 0.14);
+}
+
+[data-theme="mono"] .md-vis-block[data-md-scope-selected="true"] {
+  background-color: rgba(75, 85, 99, 0.14);
+}
+
 /* Square Editor Style Range Slider */
 input[type="range"].square-slider {
   -webkit-appearance: none;

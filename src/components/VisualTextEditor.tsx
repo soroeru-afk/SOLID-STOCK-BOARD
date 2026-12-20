@@ -5,6 +5,7 @@ import React, {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
+  useState,
 } from 'react';
 import { VisualTextMark, WritingDirection } from '../types/workspace';
 import { buildVisualSegments, getSelectionVisualState } from '../lib/visualMarks';
@@ -14,7 +15,12 @@ import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
 export interface VisualTextEditorHandle {
   focus: () => void;
   getSelection: () => { start: number; end: number };
-  setSelection: (start: number, end: number, scrollIntoView?: boolean) => void;
+  setSelection: (
+    start: number,
+    end: number,
+    scrollIntoView?: boolean,
+    focus?: boolean
+  ) => void;
 }
 
 export interface EditorSelectionInfo {
@@ -34,6 +40,7 @@ interface VisualTextEditorProps {
   fontClass: string;
   isWhiteboard: boolean;
   highlightQuery?: string;
+  showInactiveSelectionHighlight?: boolean;
   writingDirection?: WritingDirection;
   placeholder: string;
   jumpToStartTitle?: string;
@@ -244,6 +251,7 @@ export const VisualTextEditor = forwardRef<
       fontClass,
       isWhiteboard,
       highlightQuery = '',
+      showInactiveSelectionHighlight = false,
       writingDirection = 'horizontal',
       placeholder,
       jumpToStartTitle = '一番前へ移動',
@@ -285,6 +293,11 @@ export const VisualTextEditor = forwardRef<
       start: 0,
       end: 0,
     });
+    const [editorFocused, setEditorFocused] = useState(false);
+    const [inactiveSelRange, setInactiveSelRange] = useState<{
+      start: number;
+      end: number;
+    } | null>(null);
 
     const latestValueRef = useRef(value);
     latestValueRef.current = value;
@@ -321,12 +334,27 @@ export const VisualTextEditor = forwardRef<
         const el = editableRef.current;
         if (!el || composingRef.current) return;
 
+        const rawScopeSel =
+          showInactiveSelectionHighlight && !editorFocused
+            ? inactiveSelRange
+            : null;
+        const activeScopeHighlight =
+          rawScopeSel &&
+          Math.max(0, Math.min(value.length, rawScopeSel.start)) <
+            Math.max(0, Math.min(value.length, rawScopeSel.end))
+            ? {
+                start: Math.max(0, Math.min(value.length, rawScopeSel.start)),
+                end: Math.max(0, Math.min(value.length, rawScopeSel.end)),
+              }
+            : null;
+
         const sig = JSON.stringify({
           value,
           marks,
           fontSize,
           highlightQuery: highlightQuery.trim().toLowerCase(),
           isWhiteboard,
+          activeScopeHighlight,
         });
 
         const currentInfo = collectDomTextInfo(el);
@@ -377,40 +405,61 @@ export const VisualTextEditor = forwardRef<
           text: string,
           segStart: number
         ) => {
-          if (hitRanges.length === 0) {
+          const segEnd = segStart + text.length;
+          if (segStart >= segEnd) return;
+          if (hitRanges.length === 0 && !activeScopeHighlight) {
             parent.appendChild(document.createTextNode(text));
             return;
           }
-          const segEnd = segStart + text.length;
-          let cursor = segStart;
-          for (let hrIdx = 0; hrIdx < hitRanges.length; hrIdx++) {
-            const hr = hitRanges[hrIdx];
-            if (hr.end <= cursor) continue;
+
+          const cuts = new Set<number>([segStart, segEnd]);
+          for (const hr of hitRanges) {
+            if (hr.end <= segStart) continue;
             if (hr.start >= segEnd) break;
-            const overlapStart = Math.max(cursor, hr.start);
-            const overlapEnd = Math.min(segEnd, hr.end);
-            if (overlapStart > cursor) {
-              parent.appendChild(
-                document.createTextNode(
-                  text.slice(cursor - segStart, overlapStart - segStart)
-                )
-              );
-            }
-            const hitSpan = document.createElement('span');
-            hitSpan.dataset.searchHit = 'true';
-            hitSpan.dataset.hitIndex = String(hrIdx);
-            hitSpan.className = hitClass;
-            hitSpan.textContent = text.slice(
-              overlapStart - segStart,
-              overlapEnd - segStart
-            );
-            parent.appendChild(hitSpan);
-            cursor = overlapEnd;
+            cuts.add(Math.max(segStart, hr.start));
+            cuts.add(Math.min(segEnd, hr.end));
           }
-          if (cursor < segEnd) {
-            parent.appendChild(
-              document.createTextNode(text.slice(cursor - segStart))
+          if (
+            activeScopeHighlight &&
+            activeScopeHighlight.end > segStart &&
+            activeScopeHighlight.start < segEnd
+          ) {
+            cuts.add(Math.max(segStart, activeScopeHighlight.start));
+            cuts.add(Math.min(segEnd, activeScopeHighlight.end));
+          }
+
+          const sortedCuts = Array.from(cuts).sort((a, b) => a - b);
+          for (let i = 0; i < sortedCuts.length - 1; i++) {
+            const a = sortedCuts[i];
+            const b = sortedCuts[i + 1];
+            if (a >= b) continue;
+
+            const sliceText = text.slice(a - segStart, b - segStart);
+            const hitIdx = hitRanges.findIndex(
+              (hr) => hr.start <= a && b <= hr.end
             );
+            const inScope = Boolean(
+              activeScopeHighlight &&
+                a >= activeScopeHighlight.start &&
+                b <= activeScopeHighlight.end
+            );
+
+            let node: Node = document.createTextNode(sliceText);
+            if (hitIdx !== -1) {
+              const hitSpan = document.createElement('span');
+              hitSpan.dataset.searchHit = 'true';
+              hitSpan.dataset.hitIndex = String(hitIdx);
+              hitSpan.className = hitClass;
+              hitSpan.appendChild(node);
+              node = hitSpan;
+            }
+            if (inScope) {
+              const selSpan = document.createElement('span');
+              selSpan.className = 'ssb-scope-selection';
+              selSpan.appendChild(node);
+              node = selSpan;
+            }
+            parent.appendChild(node);
           }
         };
 
@@ -447,6 +496,7 @@ export const VisualTextEditor = forwardRef<
         if (itemSwitched) {
           pendingSelectionRef.current = null;
           lastSelectionRef.current = { start: 0, end: 0 };
+          setInactiveSelRange(null);
           emitSelectionInfo({ start: 0, end: 0 });
         } else if (pendingSelectionRef.current) {
           const p = pendingSelectionRef.current;
@@ -463,6 +513,14 @@ export const VisualTextEditor = forwardRef<
             lastSelectionRef.current = { start: p.start, end: p.end };
             emitSelectionInfo({ start: p.start, end: p.end });
           }
+        } else if (document.activeElement !== el) {
+          const s = Math.max(0, Math.min(value.length, lastSelectionRef.current.start));
+          const e = Math.max(s, Math.min(value.length, lastSelectionRef.current.end));
+          if (s !== lastSelectionRef.current.start || e !== lastSelectionRef.current.end) {
+            lastSelectionRef.current = { start: s, end: e };
+            setInactiveSelRange({ start: s, end: e });
+            emitSelectionInfo({ start: s, end: e });
+          }
         }
         requestAnimationFrame(measureScroll);
       },
@@ -471,6 +529,9 @@ export const VisualTextEditor = forwardRef<
         marks,
         fontSize,
         highlightQuery,
+        showInactiveSelectionHighlight,
+        editorFocused,
+        inactiveSelRange,
         isWhiteboard,
         itemId,
         isVertical,
@@ -508,6 +569,15 @@ export const VisualTextEditor = forwardRef<
         document.removeEventListener('selectionchange', handleSelectionChange);
     }, [emitSelectionInfo]);
 
+    useEffect(() => {
+      if (showInactiveSelectionHighlight && !editorFocused) {
+        const len = latestValueRef.current.length;
+        const s = Math.max(0, Math.min(len, lastSelectionRef.current.start));
+        const e = Math.max(s, Math.min(len, lastSelectionRef.current.end));
+        setInactiveSelRange({ start: s, end: e });
+      }
+    }, [showInactiveSelectionHighlight, editorFocused]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -523,27 +593,40 @@ export const VisualTextEditor = forwardRef<
               return live;
             }
           }
-          return lastSelectionRef.current;
+          const len = latestValueRef.current.length;
+          const s = Math.max(0, Math.min(len, lastSelectionRef.current.start));
+          const e = Math.max(s, Math.min(len, lastSelectionRef.current.end));
+          return { start: s, end: e };
         },
-        setSelection(start: number, end: number, scrollIntoView = false) {
+        setSelection(
+          start: number,
+          end: number,
+          scrollIntoView = false,
+          focus = true
+        ) {
           const len = latestValueRef.current.length;
           const s = Math.max(0, Math.min(len, start));
           const e = Math.max(s, Math.min(len, end));
           lastSelectionRef.current = { start: s, end: e };
+          setInactiveSelRange({ start: s, end: e });
+          emitSelectionInfo({ start: s, end: e });
           pendingSelectionRef.current = {
             start: s,
             end: e,
             scrollIntoView,
-            forceFocus: true,
+            forceFocus: focus,
           };
           const el = editableRef.current;
           if (el && !composingRef.current) {
             const cur = collectDomTextInfo(el).text;
             if (cur === latestValueRef.current) {
-              pendingSelectionRef.current = null;
-              el.focus({ preventScroll: true });
-              setDomSelectionOffsets(el, s, e, scrollIntoView, isVertical);
-              emitSelectionInfo({ start: s, end: e });
+              if (focus || document.activeElement === el) {
+                pendingSelectionRef.current = null;
+                if (focus) el.focus({ preventScroll: true });
+                setDomSelectionOffsets(el, s, e, scrollIntoView, isVertical);
+              } else {
+                pendingSelectionRef.current = null;
+              }
             }
           }
         },
@@ -704,6 +787,11 @@ export const VisualTextEditor = forwardRef<
           spellCheck={false}
           suppressContentEditableWarning
           onInput={handleInput}
+          onFocus={() => setEditorFocused(true)}
+          onBlur={() => {
+            setEditorFocused(false);
+            setInactiveSelRange(lastSelectionRef.current);
+          }}
           onScroll={(e) => {
             if (isVertical && e.currentTarget.scrollTop !== 0) {
               e.currentTarget.scrollTop = 0;

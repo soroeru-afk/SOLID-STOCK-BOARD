@@ -111,6 +111,8 @@ import {
 } from '../lib/localEdgeTts';
 import { findMatchRanges } from '../lib/searchHighlight';
 
+export type FindReplaceScope = 'all' | 'selection';
+
 export interface FindNextResult {
   found: boolean;
   index: number;
@@ -121,10 +123,18 @@ export interface EditorPaneHandle {
   insertDivider: (divider: string) => void;
   transformText: (mode: 'case' | 'width' | 'kana') => void;
   cleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
-  findNext: (query: string) => FindNextResult;
+  findNext: (query: string, scope?: FindReplaceScope) => FindNextResult;
   resetFindCursor: () => void;
-  replaceOne: (findQuery: string, replaceWith: string) => boolean;
-  replaceAll: (findQuery: string, replaceWith: string) => number;
+  replaceOne: (
+    findQuery: string,
+    replaceWith: string,
+    scope?: FindReplaceScope
+  ) => boolean;
+  replaceAll: (
+    findQuery: string,
+    replaceWith: string,
+    scope?: FindReplaceScope
+  ) => number;
   undo: () => void;
   redo: () => void;
   stopSpeech: () => void;
@@ -139,6 +149,7 @@ interface EditorPaneProps {
   searchQuery?: string;
   panelFindQuery?: string;
   panelFindActive?: boolean;
+  findScope?: FindReplaceScope;
   ttsVoices: TtsVoiceOption[];
   onCheckLocalEdge?: () => Promise<boolean>;
   activeItemMark: MarkId | null;
@@ -173,6 +184,7 @@ interface EditorPaneProps {
   canRedo: boolean;
   onHistoryChange: (canUndo: boolean, canRedo: boolean) => void;
   onStatusNotify: (msg: string) => void;
+  onEditorSelectionChange?: (hasSelection: boolean) => void;
 }
 
 const STATUS_OPTIONS: ItemStatus[] = ['未着手', '作業中', '完了'];
@@ -188,6 +200,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       searchQuery = '',
       panelFindQuery = '',
       panelFindActive = false,
+      findScope = 'all',
       ttsVoices,
       onCheckLocalEdge,
       activeItemMark,
@@ -213,6 +226,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       canRedo,
       onHistoryChange,
       onStatusNotify,
+      onEditorSelectionChange,
     },
     ref
   ) => {
@@ -295,6 +309,30 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         !looksLikeHtmlContent(item.body) &&
         mdEditMode === 'visual'
     );
+    const activeEditorHasSelection = Boolean(
+      item &&
+        viewMode !== 'preview' &&
+        (isMdVisualMode
+          ? mdSelectionInfo.hasSelection
+          : selectionInfo.hasSelection)
+    );
+
+    useEffect(() => {
+      onEditorSelectionChange?.(activeEditorHasSelection);
+    }, [activeEditorHasSelection, onEditorSelectionChange]);
+
+    useEffect(() => {
+      setSelectionInfo({
+        hasSelection: false,
+        activeBold: false,
+        activeLarge: false,
+      });
+      setMdSelectionInfo({
+        hasSelection: false,
+        activeBold: false,
+        activeBlockType: null,
+      });
+    }, [isMdVisualMode]);
     const [confirmDeleteMediaPath, setConfirmDeleteMediaPath] = useState<
       string | null
     >(null);
@@ -775,10 +813,95 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         runCleanText(mode);
       },
 
-      findNext(query: string): FindNextResult {
+      findNext(query: string, scope: FindReplaceScope = findScope): FindNextResult {
         if (!item || !query) {
           return { found: false, index: 0, total: 0 };
         }
+        if (scope === 'selection') {
+          if (viewMode === 'preview') {
+            return { found: false, index: 0, total: 0 };
+          }
+          if (isMdVisualMode) {
+            const res =
+              mdEditorRef.current?.findNextInSelection(query) ?? {
+                found: false,
+                index: 0,
+                total: 0,
+              };
+            if (res.found) {
+              onStatusNotify(
+                `FIND (SEL): ${query} (${res.index + 1}/${res.total})`
+              );
+            }
+            return res;
+          }
+          const sel = bodyEditorRef.current?.getSelection();
+          if (!sel || sel.start >= sel.end) {
+            return { found: false, index: 0, total: 0 };
+          }
+          const trimmed = query.trim();
+          const effectiveQ = trimmed || query;
+          const lowerQ = effectiveQ.toLowerCase();
+          const sliceLower = item.body.slice(sel.start, sel.end).toLowerCase();
+          const scopedRanges: Array<{ start: number; end: number }> = [];
+          let from = 0;
+          while (from <= sliceLower.length - lowerQ.length) {
+            const foundAt = sliceLower.indexOf(lowerQ, from);
+            if (foundAt === -1) break;
+            scopedRanges.push({
+              start: sel.start + foundAt,
+              end: sel.start + foundAt + lowerQ.length,
+            });
+            from = foundAt + lowerQ.length;
+          }
+          if (scopedRanges.length === 0) {
+            activeBodyRangeRef.current = null;
+            searchCursorRef.current = sel.start;
+            return { found: false, index: 0, total: 0 };
+          }
+          const cur = searchCursorRef.current;
+          let matchIdx = scopedRanges.findIndex(
+            (r) => r.start >= cur && r.start < sel.end
+          );
+          if (matchIdx === -1) matchIdx = 0;
+          const target = scopedRanges[matchIdx];
+          searchCursorRef.current = target.end;
+          activeBodyRangeRef.current = {
+            start: target.start,
+            end: target.end,
+            query,
+          };
+
+          const allRanges = findMatchRanges(item.body, query);
+          const globalHitIdx = allRanges.findIndex(
+            (r) => r.start === target.start
+          );
+          if (globalHitIdx !== -1) {
+            const currentEffective =
+              panelFindActive && panelFindQuery.trim()
+                ? panelFindQuery.trim()
+                : searchQuery.trim();
+            const sameQueryAlreadyHighlighted =
+              Boolean(trimmed) &&
+              currentEffective.toLowerCase() === trimmed.toLowerCase();
+            pendingPanelHitIdxRef.current = globalHitIdx;
+            hitNavStateRef.current.activeIdx = globalHitIdx;
+            setActiveHitIdx(globalHitIdx);
+            if (sameQueryAlreadyHighlighted) {
+              setHitNavNonce((n) => n + 1);
+            }
+          }
+
+          onStatusNotify(
+            `FIND (SEL): ${query} (${matchIdx + 1}/${scopedRanges.length})`
+          );
+          return {
+            found: true,
+            index: matchIdx,
+            total: scopedRanges.length,
+          };
+        }
+
         const trimmed = query.trim();
         let ranges = findMatchRanges(item.body, query);
         if (ranges.length === 0 && !trimmed) {
@@ -834,10 +957,112 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         searchCursorRef.current = 0;
         activeBodyRangeRef.current = null;
         pendingPanelHitIdxRef.current = null;
+        mdEditorRef.current?.resetSelectionFindCursor();
       },
 
-      replaceOne(findQuery: string, replaceWith: string): boolean {
+      replaceOne(
+        findQuery: string,
+        replaceWith: string,
+        scope: FindReplaceScope = findScope
+      ): boolean {
         if (!item || !findQuery) return false;
+        if (scope === 'selection') {
+          if (viewMode === 'preview') return false;
+          if (isMdVisualMode) {
+            const ok =
+              mdEditorRef.current?.replaceOneInSelection(
+                findQuery,
+                replaceWith
+              ) ?? false;
+            if (ok) onStatusNotify('REPLACED: 1 (SELECTION)');
+            return ok;
+          }
+          const el = bodyEditorRef.current;
+          const sel = el?.getSelection();
+          if (!el || !sel || sel.start >= sel.end) return false;
+          const body = item.body;
+          const trimmed = findQuery.trim();
+          const lowerQuery = (trimmed || findQuery).toLowerCase();
+          let replaceStart = -1;
+          let replaceEnd = -1;
+
+          if (
+            activeBodyRangeRef.current &&
+            (activeBodyRangeRef.current.query.trim() ||
+              activeBodyRangeRef.current.query
+            ).toLowerCase() === lowerQuery
+          ) {
+            const { start, end } = activeBodyRangeRef.current;
+            if (
+              start >= sel.start &&
+              end <= sel.end &&
+              body.slice(start, end).toLowerCase() === lowerQuery
+            ) {
+              replaceStart = start;
+              replaceEnd = end;
+            }
+          }
+
+          if (replaceStart === -1) {
+            const sliceLower = body.slice(sel.start, sel.end).toLowerCase();
+            const relFrom = Math.max(
+              0,
+              Math.min(sliceLower.length, searchCursorRef.current - sel.start)
+            );
+            let idx = sliceLower.indexOf(lowerQuery, relFrom);
+            if (idx === -1) {
+              idx = sliceLower.indexOf(lowerQuery, 0);
+            }
+            if (idx === -1) return false;
+            replaceStart = sel.start + idx;
+            replaceEnd = replaceStart + lowerQuery.length;
+          }
+
+          const next =
+            body.slice(0, replaceStart) + replaceWith + body.slice(replaceEnd);
+          const delta = replaceWith.length - (replaceEnd - replaceStart);
+          const nextSelEnd = Math.max(sel.start, sel.end + delta);
+          const afterCursor = replaceStart + replaceWith.length;
+          searchCursorRef.current = afterCursor;
+          activeBodyRangeRef.current = null;
+
+          el.setSelection(sel.start, nextSelEnd, false, false);
+          pushHistoryAndApply(next);
+
+          const nextSliceLower = next.slice(sel.start, nextSelEnd).toLowerCase();
+          const relAfter = Math.max(0, afterCursor - sel.start);
+          let nextRel = nextSliceLower.indexOf(lowerQuery, relAfter);
+          if (nextRel === -1) {
+            nextRel = nextSliceLower.indexOf(lowerQuery, 0);
+          }
+          if (nextRel !== -1) {
+            const nextAbsStart = sel.start + nextRel;
+            const nextAbsEnd = nextAbsStart + lowerQuery.length;
+            searchCursorRef.current = nextAbsEnd;
+            activeBodyRangeRef.current = {
+              start: nextAbsStart,
+              end: nextAbsEnd,
+              query: findQuery,
+            };
+            const allNextRanges = findMatchRanges(next, findQuery);
+            const gIdx = allNextRanges.findIndex(
+              (r) => r.start === nextAbsStart
+            );
+            if (gIdx !== -1) {
+              pendingPanelHitIdxRef.current = gIdx;
+              hitNavStateRef.current.activeIdx = gIdx;
+              setActiveHitIdx(gIdx);
+              setHitNavNonce((n) => n + 1);
+            }
+          } else {
+            searchCursorRef.current = sel.start;
+            pendingPanelHitIdxRef.current = null;
+          }
+
+          onStatusNotify('REPLACED: 1 (SELECTION)');
+          return true;
+        }
+
         const el = bodyEditorRef.current;
         const body = item.body;
         const trimmed = findQuery.trim();
@@ -912,14 +1137,54 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         return true;
       },
 
-      replaceAll(findQuery: string, replaceWith: string): number {
+      replaceAll(
+        findQuery: string,
+        replaceWith: string,
+        scope: FindReplaceScope = findScope
+      ): number {
         if (!item || !findQuery) return 0;
+        if (scope === 'selection') {
+          if (viewMode === 'preview') return 0;
+          if (isMdVisualMode) {
+            const count =
+              mdEditorRef.current?.replaceAllInSelection(
+                findQuery,
+                replaceWith
+              ) ?? 0;
+            if (count > 0) {
+              onStatusNotify(`REPLACED: ${count} (SELECTION)`);
+            }
+            return count;
+          }
+          const el = bodyEditorRef.current;
+          const sel = el?.getSelection();
+          if (!el || !sel || sel.start >= sel.end) return 0;
+          const selected = item.body.slice(sel.start, sel.end);
+          const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const regex = new RegExp(escaped, 'gi');
+          const matches = selected.match(regex);
+          const count = matches ? matches.length : 0;
+          if (count === 0) return 0;
+          const replacedSlice = selected.replace(regex, () => replaceWith);
+          const next =
+            item.body.slice(0, sel.start) +
+            replacedSlice +
+            item.body.slice(sel.end);
+          el.setSelection(sel.start, sel.start + replacedSlice.length, false, false);
+          searchCursorRef.current = sel.start;
+          activeBodyRangeRef.current = null;
+          pendingPanelHitIdxRef.current = null;
+          pushHistoryAndApply(next);
+          onStatusNotify(`REPLACED: ${count} (SELECTION)`);
+          return count;
+        }
+
         const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const regex = new RegExp(escaped, 'gi');
         const matches = item.body.match(regex);
         const count = matches ? matches.length : 0;
         if (count === 0) return 0;
-        const next = item.body.replace(regex, replaceWith);
+        const next = item.body.replace(regex, () => replaceWith);
         searchCursorRef.current = 0;
         activeBodyRangeRef.current = null;
         pendingPanelHitIdxRef.current = null;
@@ -2359,6 +2624,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       fontClass={editorFontClass}
                       isWhiteboard={isWhiteboard}
                       highlightQuery={effectiveHighlightQuery}
+                      showInactiveSelectionHighlight={findScope === 'selection'}
                       writingDirection={writingDirection}
                       placeholder={dict.editorPlaceholder}
                       jumpToStartTitle={dict.jumpToStartTitle}
@@ -2385,6 +2651,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       fontClass={editorFontClass}
                       isWhiteboard={isWhiteboard}
                       highlightQuery={effectiveHighlightQuery}
+                      showInactiveSelectionHighlight={findScope === 'selection'}
                       writingDirection={writingDirection}
                       placeholder={dict.editorPlaceholder}
                       jumpToStartTitle={dict.jumpToStartTitle}
