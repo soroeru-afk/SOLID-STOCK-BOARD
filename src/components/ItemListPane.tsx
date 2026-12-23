@@ -35,6 +35,10 @@ import {
   buildSearchSnippet,
   renderHighlightedText,
 } from '../lib/searchHighlight';
+import {
+  formatCategoryBreadcrumb,
+  formatCategoryDisplayOption,
+} from '../lib/categoryPath';
 
 interface ItemListPaneProps {
   width: number;
@@ -413,7 +417,8 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               {dict.dropTextFilesTitle}
             </p>
             <p className="mt-1 font-mono-tabular text-[11px] text-[var(--accent)]">
-              {dict.dropTargetCategoryPrefix}: {categoryName || '未整理'}
+              {dict.dropTargetCategoryPrefix}:{' '}
+              {categoryName ? formatCategoryBreadcrumb(categoryName) : '未整理'}
             </p>
             <p className="mt-1 text-[10px] text-[var(--text-muted)]">
               {dict.dropTextFilesHint}
@@ -428,7 +433,9 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
           <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">
             {isGlobalSearch
               ? dict.globalSearchTitle
-              : categoryName || dict.unselected}
+              : categoryName
+              ? formatCategoryBreadcrumb(categoryName)
+              : dict.unselected}
           </h2>
           <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
             ({items.length})
@@ -758,7 +765,12 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                       >
                         <span className="flex min-w-0 flex-1 items-center gap-1.5">
                           <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                          <span className="truncate">{cat.name}</span>
+                          <span
+                            className="truncate"
+                            title={formatCategoryBreadcrumb(cat.name)}
+                          >
+                            {formatCategoryDisplayOption(cat.name)}
+                          </span>
                         </span>
                         <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                           {cat.itemCount}
@@ -908,8 +920,11 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               : 'text-[var(--text-muted)]'
                           }`}
                         />
-                        <span className="truncate" title={item.categoryName}>
-                          {item.categoryName}
+                        <span
+                          className="truncate"
+                          title={formatCategoryBreadcrumb(item.categoryName)}
+                        >
+                          {formatCategoryBreadcrumb(item.categoryName)}
                         </span>
                       </span>
                       {isSelected && (
@@ -1133,7 +1148,12 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                                     >
                                       <span className="flex min-w-0 flex-1 items-center gap-1.5">
                                         <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                        <span className="truncate">{cat.name}</span>
+                                        <span
+                                          className="truncate"
+                                          title={formatCategoryBreadcrumb(cat.name)}
+                                        >
+                                          {formatCategoryDisplayOption(cat.name)}
+                                        </span>
                                       </span>
                                       <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                                         {cat.itemCount}
@@ -1290,7 +1310,12 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                     >
                       <span className="flex min-w-0 flex-1 items-center gap-1.5">
                         <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                        <span className="truncate">{cat.name}</span>
+                        <span
+                          className="truncate"
+                          title={formatCategoryBreadcrumb(cat.name)}
+                        >
+                          {formatCategoryDisplayOption(cat.name)}
+                        </span>
                       </span>
                       <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
                         {cat.itemCount}

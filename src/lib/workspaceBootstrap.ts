@@ -12,6 +12,7 @@ import {
   loadLastDirectoryHandle,
   verifyFsaPermission,
 } from './workspaceFs';
+import { sortCategoriesHierarchically } from './categoryPath';
 
 export interface SavedWorkspaceSelection {
   categoryName: string | null;
@@ -69,17 +70,7 @@ export function sortCategoriesBySavedOrder(
 ): CategoryEntry[] {
   const catKey = `${rootName}::categories`;
   const savedOrder = categoryOrderMap[catKey] ?? [];
-  if (savedOrder.length === 0) return cats;
-  const rankMap = new Map<string, number>();
-  savedOrder.forEach((name, idx) => rankMap.set(name, idx));
-  return [...cats].sort((a, b) => {
-    const ra = rankMap.get(a.name);
-    const rb = rankMap.get(b.name);
-    if (ra !== undefined && rb !== undefined) return ra - rb;
-    if (ra !== undefined) return -1;
-    if (rb !== undefined) return 1;
-    return a.name.localeCompare(b.name, 'ja');
-  });
+  return sortCategoriesHierarchically(cats, savedOrder);
 }
 
 export function pickInitialItemId(

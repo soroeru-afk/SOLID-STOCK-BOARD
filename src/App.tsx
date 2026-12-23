@@ -87,6 +87,15 @@ import {
   TtsVoiceOption,
 } from './lib/localEdgeTts';
 import { itemMatchesSearch } from './lib/searchHighlight';
+import {
+  formatCategoryDisplayOption,
+  getCategoryAncestorPaths,
+  getCategoryParent,
+  isDescendantOrSelfCategory,
+  normalizeCategoryPath,
+  replaceCategoryPrefix,
+  sortCategoriesHierarchically,
+} from './lib/categoryPath';
 
 const STATUS_RANK: Record<ItemStatus, number> = {
   作業中: 0,
@@ -382,17 +391,7 @@ export default function App({ initialWorkspace }: AppProps) {
   const orderedCategories = useMemo(() => {
     const key = `${backend?.rootName ?? 'default'}::categories`;
     const saved = categoryOrderMap[key] ?? [];
-    if (saved.length === 0) return categories;
-    const rankMap = new Map<string, number>();
-    saved.forEach((name, idx) => rankMap.set(name, idx));
-    return [...categories].sort((a, b) => {
-      const ra = rankMap.get(a.name);
-      const rb = rankMap.get(b.name);
-      if (ra !== undefined && rb !== undefined) return ra - rb;
-      if (ra !== undefined) return -1;
-      if (rb !== undefined) return 1;
-      return a.name.localeCompare(b.name, 'ja');
-    });
+    return sortCategoriesHierarchically(categories, saved);
   }, [categories, categoryOrderMap, backend?.rootName]);
 
   const selectedItem = useMemo(
@@ -509,7 +508,7 @@ export default function App({ initialWorkspace }: AppProps) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
-    const themeColorMap: Record<AppTheme, string> = {
+    const themeColorMap: Record<'black' | 'gray' | 'mono', string> = {
       black: '#090B0E',
       gray: '#CFCFCF',
       mono: '#FFFFFF',
@@ -592,19 +591,7 @@ export default function App({ initialWorkspace }: AppProps) {
 
       const catKey = `${activeBackend.rootName}::categories`;
       const savedOrder = categoryOrderMap[catKey] ?? [];
-      const sortedCats = (() => {
-        if (savedOrder.length === 0 || cats.length === 0) return cats;
-        const rankMap = new Map<string, number>();
-        savedOrder.forEach((name, idx) => rankMap.set(name, idx));
-        return [...cats].sort((a, b) => {
-          const ra = rankMap.get(a.name);
-          const rb = rankMap.get(b.name);
-          if (ra !== undefined && rb !== undefined) return ra - rb;
-          if (ra !== undefined) return -1;
-          if (rb !== undefined) return 1;
-          return a.name.localeCompare(b.name, 'ja');
-        });
-      })();
+      const sortedCats = sortCategoriesHierarchically(cats, savedOrder);
 
       const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
       let nextCat: string | null = null;
@@ -1164,35 +1151,63 @@ export default function App({ initialWorkspace }: AppProps) {
       if (targetNames.length === 0) return;
 
       const targetSet = new Set(targetNames);
-      let next = [...names];
-
-      if (direction === 'up') {
-        for (let i = 1; i < next.length; i++) {
-          if (targetSet.has(next[i]) && !targetSet.has(next[i - 1])) {
-            const tmp = next[i - 1];
-            next[i - 1] = next[i];
-            next[i] = tmp;
-          }
-        }
-      } else if (direction === 'down') {
-        for (let i = next.length - 2; i >= 0; i--) {
-          if (targetSet.has(next[i]) && !targetSet.has(next[i + 1])) {
-            const tmp = next[i + 1];
-            next[i + 1] = next[i];
-            next[i] = tmp;
-          }
-        }
-      } else if (direction === 'top') {
-        const picked = next.filter((n) => targetSet.has(n));
-        const rest = next.filter((n) => !targetSet.has(n));
-        next = [...picked, ...rest];
-      } else {
-        const picked = next.filter((n) => targetSet.has(n));
-        const rest = next.filter((n) => !targetSet.has(n));
-        next = [...rest, ...picked];
+      const byParent = new Map<string | null, string[]>();
+      for (const n of names) {
+        const p = getCategoryParent(n);
+        const list = byParent.get(p) ?? [];
+        list.push(n);
+        byParent.set(p, list);
       }
 
-      updateCategoryOrderList(next);
+      let changed = false;
+      for (const [p, siblings] of byParent.entries()) {
+        if (siblings.length <= 1 || !siblings.some((n) => targetSet.has(n))) {
+          continue;
+        }
+        let nextSiblings = [...siblings];
+        if (direction === 'up') {
+          for (let i = 1; i < nextSiblings.length; i++) {
+            if (targetSet.has(nextSiblings[i]) && !targetSet.has(nextSiblings[i - 1])) {
+              const tmp = nextSiblings[i - 1];
+              nextSiblings[i - 1] = nextSiblings[i];
+              nextSiblings[i] = tmp;
+              changed = true;
+            }
+          }
+        } else if (direction === 'down') {
+          for (let i = nextSiblings.length - 2; i >= 0; i--) {
+            if (targetSet.has(nextSiblings[i]) && !targetSet.has(nextSiblings[i + 1])) {
+              const tmp = nextSiblings[i + 1];
+              nextSiblings[i + 1] = nextSiblings[i];
+              nextSiblings[i] = tmp;
+              changed = true;
+            }
+          }
+        } else if (direction === 'top') {
+          const picked = nextSiblings.filter((n) => targetSet.has(n));
+          const rest = nextSiblings.filter((n) => !targetSet.has(n));
+          nextSiblings = [...picked, ...rest];
+          changed = true;
+        } else {
+          const picked = nextSiblings.filter((n) => targetSet.has(n));
+          const rest = nextSiblings.filter((n) => !targetSet.has(n));
+          nextSiblings = [...rest, ...picked];
+          changed = true;
+        }
+        byParent.set(p, nextSiblings);
+      }
+
+      if (!changed) return;
+      const flattened: string[] = [];
+      const visit = (p: string | null) => {
+        for (const node of byParent.get(p) ?? []) {
+          flattened.push(node);
+          visit(node);
+        }
+      };
+      visit(null);
+
+      updateCategoryOrderList(flattened);
       setPanelStatusMsg(`CAT MOVED: ${direction.toUpperCase()}`);
     },
     [orderedCategories, checkedCategories, selectedCategory, updateCategoryOrderList]
@@ -1204,25 +1219,51 @@ export default function App({ initialWorkspace }: AppProps) {
       const names = orderedCategories.map((c) => c.name);
       if (!names.includes(draggedName) || !names.includes(targetName)) return;
 
-      const checkedVisible = checkedCategories.filter((n) => names.includes(n));
+      const targetParent = getCategoryParent(targetName);
+      if (getCategoryParent(draggedName) !== targetParent) return;
+
+      const siblingNames = names.filter(
+        (n) => getCategoryParent(n) === targetParent
+      );
+      const checkedSiblings = checkedCategories.filter((n) =>
+        siblingNames.includes(n)
+      );
       const movingSet = new Set(
-        checkedVisible.includes(draggedName) ? checkedVisible : [draggedName]
+        checkedSiblings.includes(draggedName) ? checkedSiblings : [draggedName]
       );
       if (movingSet.has(targetName)) return;
 
-      const movingOrdered = names.filter((n) => movingSet.has(n));
-      const remaining = names.filter((n) => !movingSet.has(n));
+      const movingOrdered = siblingNames.filter((n) => movingSet.has(n));
+      const remaining = siblingNames.filter((n) => !movingSet.has(n));
       const targetIdx = remaining.indexOf(targetName);
       if (targetIdx === -1) return;
 
       const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
-      const next = [
+      const reorderedSiblings = [
         ...remaining.slice(0, insertIdx),
         ...movingOrdered,
         ...remaining.slice(insertIdx),
       ];
 
-      updateCategoryOrderList(next);
+      const byParent = new Map<string | null, string[]>();
+      for (const n of names) {
+        const p = getCategoryParent(n);
+        const list = byParent.get(p) ?? [];
+        list.push(n);
+        byParent.set(p, list);
+      }
+      byParent.set(targetParent, reorderedSiblings);
+
+      const flattened: string[] = [];
+      const visit = (p: string | null) => {
+        for (const node of byParent.get(p) ?? []) {
+          flattened.push(node);
+          visit(node);
+        }
+      };
+      visit(null);
+
+      updateCategoryOrderList(flattened);
       setPanelStatusMsg(`CAT REORDERED: ${draggedName}`);
     },
     [orderedCategories, checkedCategories, updateCategoryOrderList]
@@ -1231,13 +1272,18 @@ export default function App({ initialWorkspace }: AppProps) {
   const handleCreateCategory = async (name: string) => {
     if (!backend) return;
     await flushPendingSave();
-    await backend.createCategory(name);
-    const safeName = name.trim().replace(/[\\/:*?"<>|]/g, '_');
+    const safePath = normalizeCategoryPath(name);
+    await backend.createCategory(safePath || name);
     const currentOrder = orderedCategories.map((c) => c.name);
-    if (safeName && !currentOrder.includes(safeName)) {
-      updateCategoryOrderList([...currentOrder, safeName]);
+    const toAdd = safePath
+      ? [...getCategoryAncestorPaths(safePath), safePath].filter(
+          (p) => !currentOrder.includes(p)
+        )
+      : [];
+    if (toAdd.length > 0) {
+      updateCategoryOrderList([...currentOrder, ...toAdd]);
     }
-    await refreshWorkspace(backend, safeName || name);
+    await refreshWorkspace(backend, safePath || name);
   };
 
   const handleRenameCategory = async (oldName: string, newName: string) => {
@@ -1252,15 +1298,24 @@ export default function App({ initialWorkspace }: AppProps) {
         ? categoryOrderMap[key]
         : orderedCategories.map((c) => c.name);
     updateCategoryOrderList(
-      currentOrder.map((n) => (n === oldName ? safeNewName : n))
+      currentOrder.map((n) => replaceCategoryPrefix(n, oldName, safeNewName))
     );
 
-    const oldOrderKey = `${backend.rootName}::${oldName}`;
-    const newOrderKey = `${backend.rootName}::${safeNewName}`;
+    const rootPrefix = `${backend.rootName}::`;
     setManualOrderMap((prev) => {
-      if (!prev[oldOrderKey]) return prev;
-      const next = { ...prev, [newOrderKey]: prev[oldOrderKey] };
-      delete next[oldOrderKey];
+      const next = { ...prev };
+      let changed = false;
+      for (const [k, orderList] of Object.entries(prev)) {
+        if (!k.startsWith(rootPrefix)) continue;
+        const catName = k.slice(rootPrefix.length);
+        if (isDescendantOrSelfCategory(catName, oldName)) {
+          const nextCat = replaceCategoryPrefix(catName, oldName, safeNewName);
+          delete next[k];
+          next[`${rootPrefix}${nextCat}`] = orderList;
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
       kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
@@ -1300,23 +1355,33 @@ export default function App({ initialWorkspace }: AppProps) {
     });
 
     setCheckedCategories((prev) =>
-      prev.map((n) => (n === oldName ? safeNewName : n))
+      prev.map((n) => replaceCategoryPrefix(n, oldName, safeNewName))
     );
 
     if (selectedItemId && selectedItemId.startsWith(`${oldName}/`)) {
-      setSelectedItemId(`${safeNewName}/${selectedItemId.slice(oldName.length + 1)}`);
+      setSelectedItemId(`${safeNewName}${selectedItemId.slice(oldName.length)}`);
     }
 
     const nextSelectedCat =
-      selectedCategory === oldName ? safeNewName : selectedCategory;
+      selectedCategory && isDescendantOrSelfCategory(selectedCategory, oldName)
+        ? replaceCategoryPrefix(selectedCategory, oldName, safeNewName)
+        : selectedCategory;
     await refreshWorkspace(backend, nextSelectedCat);
     setPanelStatusMsg(`RENAMED CAT: ${safeNewName}`);
   };
 
   const handleDeleteCategories = async (names: string[]) => {
     if (!backend || names.length === 0) return;
-    const nameSet = new Set(names);
-    if (dirtyItemRef.current && nameSet.has(dirtyItemRef.current.item.categoryName)) {
+    const rootsToDelete = names.filter(
+      (n) =>
+        !names.some(
+          (other) => other !== n && isDescendantOrSelfCategory(n, other)
+        )
+    );
+    const isDeletedCat = (cat: string) =>
+      rootsToDelete.some((root) => isDescendantOrSelfCategory(cat, root));
+
+    if (dirtyItemRef.current && isDeletedCat(dirtyItemRef.current.item.categoryName)) {
       dirtyItemRef.current = null;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -1324,20 +1389,22 @@ export default function App({ initialWorkspace }: AppProps) {
       }
     }
 
-    for (const name of names) {
+    for (const name of rootsToDelete) {
       await backend.deleteCategory(name);
     }
 
     const currentOrder = orderedCategories.map((c) => c.name);
-    updateCategoryOrderList(currentOrder.filter((n) => !nameSet.has(n)));
+    updateCategoryOrderList(currentOrder.filter((n) => !isDeletedCat(n)));
 
+    const rootPrefix = `${backend.rootName}::`;
     setManualOrderMap((prev) => {
       const next = { ...prev };
       let changed = false;
-      for (const name of names) {
-        const orderKey = `${backend.rootName}::${name}`;
-        if (next[orderKey]) {
-          delete next[orderKey];
+      for (const k of Object.keys(prev)) {
+        if (!k.startsWith(rootPrefix)) continue;
+        const catName = k.slice(rootPrefix.length);
+        if (isDeletedCat(catName)) {
+          delete next[k];
           changed = true;
         }
       }
@@ -1350,7 +1417,7 @@ export default function App({ initialWorkspace }: AppProps) {
       const next: Record<string, MarkId> = {};
       let changed = false;
       for (const [k, v] of Object.entries(prev)) {
-        const matched = names.some((name) =>
+        const matched = rootsToDelete.some((name) =>
           k.startsWith(`${backend.rootName}::${name}/`)
         );
         if (matched) {
@@ -1368,7 +1435,7 @@ export default function App({ initialWorkspace }: AppProps) {
       const next: Record<string, VisualTextMark[]> = {};
       let changed = false;
       for (const [k, v] of Object.entries(prev)) {
-        const matched = names.some((name) =>
+        const matched = rootsToDelete.some((name) =>
           k.startsWith(`${backend.rootName}::${name}/`)
         );
         if (matched) {
@@ -1382,17 +1449,17 @@ export default function App({ initialWorkspace }: AppProps) {
       return next;
     });
 
-    setCheckedCategories((prev) => prev.filter((n) => !nameSet.has(n)));
+    setCheckedCategories((prev) => prev.filter((n) => !isDeletedCat(n)));
     await refreshWorkspace(
       backend,
-      selectedCategory && nameSet.has(selectedCategory)
+      selectedCategory && isDeletedCat(selectedCategory)
         ? null
         : selectedCategory
     );
     setPanelStatusMsg(
-      names.length === 1
-        ? `DELETED CAT: ${names[0]}`
-        : `DELETED: ${names.length} CATEGORIES`
+      rootsToDelete.length === 1
+        ? `DELETED CAT: ${rootsToDelete[0]}`
+        : `DELETED: ${rootsToDelete.length} CATEGORIES`
     );
   };
 
@@ -2326,7 +2393,7 @@ export default function App({ initialWorkspace }: AppProps) {
           for (const itemKey of options.selectedItemKeys) {
             const incomingMark = importedMarks[itemKey];
             if (incomingMark && VALID_MARK_IDS.has(incomingMark)) {
-              const slashIdx = itemKey.indexOf('/');
+              const slashIdx = itemKey.lastIndexOf('/');
               if (slashIdx > 0) {
                 const catName = itemKey.slice(0, slashIdx);
                 const fName = itemKey.slice(slashIdx + 1);
@@ -3496,7 +3563,7 @@ export default function App({ initialWorkspace }: AppProps) {
                     ) : (
                       orderedCategories.map((c) => (
                         <option key={c.name} value={c.name}>
-                          {c.name}
+                          {formatCategoryDisplayOption(c.name)}
                         </option>
                       ))
                     )}

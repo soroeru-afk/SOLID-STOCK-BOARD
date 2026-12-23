@@ -14,6 +14,13 @@ import {
   serializeFileContent,
 } from './markdown';
 import { kvGet, kvSet, STORAGE_KEYS } from './kvStore';
+import {
+  getCategoryAncestorPaths,
+  isDescendantOrSelfCategory,
+  normalizeCategoryPath,
+  parseCategorySegments,
+  replaceCategoryPrefix,
+} from './categoryPath';
 
 // Type augmentations for Browser File System Access API
 interface FsaWritable {
@@ -228,6 +235,45 @@ function inferMimeFromName(fileName: string, fallbackMime?: string): string {
 export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBackend {
   const objectUrlCache = new Map<string, string>();
 
+  function resolveCategoryParts(rawPath: string): string[] {
+    const parts = parseCategorySegments(rawPath);
+    if (parts.length === 0) {
+      throw new Error(
+        '有効なカテゴリ名を入力してください。（assets や . 始まりは使用できません）'
+      );
+    }
+    return parts;
+  }
+
+  async function getCategoryDir(
+    categoryPath: string,
+    create: boolean
+  ): Promise<FsaDirectoryHandle> {
+    const parts = resolveCategoryParts(categoryPath);
+    let dir = rootHandle;
+    for (const part of parts) {
+      dir = await dir.getDirectoryHandle(part, { create });
+    }
+    return dir;
+  }
+
+  async function getParentDirAndLeaf(categoryPath: string): Promise<{
+    parent: FsaDirectoryHandle;
+    leaf: string;
+    normalized: string;
+  }> {
+    const parts = resolveCategoryParts(categoryPath);
+    let parent = rootHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      parent = await parent.getDirectoryHandle(parts[i], { create: false });
+    }
+    return {
+      parent,
+      leaf: parts[parts.length - 1],
+      normalized: parts.join('/'),
+    };
+  }
+
   async function countSupportedFiles(dir: FsaDirectoryHandle): Promise<number> {
     let count = 0;
     for await (const [name, entry] of dir.entries()) {
@@ -244,29 +290,36 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
 
     async listCategories(): Promise<CategoryEntry[]> {
       const categories: CategoryEntry[] = [];
-      for await (const [name, entry] of rootHandle.entries()) {
-        if (entry.kind === 'directory' && !name.startsWith('.')) {
+      const collect = async (dir: FsaDirectoryHandle, prefix: string) => {
+        for await (const [name, entry] of dir.entries()) {
+          if (entry.kind !== 'directory') continue;
+          if (name.startsWith('.') || name.toLowerCase() === 'assets') continue;
+          const relPath = prefix ? `${prefix}/${name}` : name;
           const itemCount = await countSupportedFiles(entry);
-          categories.push({ name, itemCount });
+          categories.push({ name: relPath, itemCount });
+          await collect(entry, relPath);
         }
-      }
+      };
+      await collect(rootHandle, '');
       return categories.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
     },
 
     async createCategory(name: string): Promise<void> {
-      const safe = name.trim().replace(/[\\/:*?"<>|]/g, '_');
-      if (!safe) throw new Error('カテゴリ名を入力してください。');
-      await rootHandle.getDirectoryHandle(safe, { create: true });
+      const parts = resolveCategoryParts(name);
+      await getCategoryDir(parts.join('/'), true);
     },
 
     async renameCategory(oldName: string, newName: string): Promise<string> {
-      const safe = newName.trim().replace(/[\\/:*?"<>|]/g, '_');
-      if (!safe) throw new Error('カテゴリ名を入力してください。');
-      if (safe === oldName) return oldName;
+      const oldPath = resolveCategoryParts(oldName).join('/');
+      const safe = resolveCategoryParts(newName).join('/');
+      if (safe === oldPath) return oldPath;
+      if (isDescendantOrSelfCategory(safe, oldPath)) {
+        throw new Error('自分自身の配下にカテゴリを移動することはできません。');
+      }
 
       let exists = false;
       try {
-        await rootHandle.getDirectoryHandle(safe, { create: false });
+        await getCategoryDir(safe, false);
         exists = true;
       } catch {
         exists = false;
@@ -275,12 +328,10 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
         throw new Error('同じ名前のカテゴリが既に存在します。');
       }
 
-      const oldDir = await rootHandle.getDirectoryHandle(oldName, {
-        create: false,
-      });
-      const newDir = await rootHandle.getDirectoryHandle(safe, {
-        create: true,
-      });
+      const { parent: oldParent, leaf: oldLeaf } =
+        await getParentDirAndLeaf(oldPath);
+      const oldDir = await getCategoryDir(oldPath, false);
+      const newDir = await getCategoryDir(safe, true);
 
       const copyDirRecursive = async (
         srcDir: FsaDirectoryHandle,
@@ -308,9 +359,9 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       };
 
       await copyDirRecursive(oldDir, newDir);
-      await rootHandle.removeEntry(oldName, { recursive: true });
+      await oldParent.removeEntry(oldLeaf, { recursive: true });
 
-      const oldPrefix = `${oldName}/`;
+      const oldPrefix = `${oldPath}/`;
       for (const [cacheKey, url] of Array.from(objectUrlCache.entries())) {
         if (cacheKey.startsWith(oldPrefix)) {
           const suffix = cacheKey.slice(oldPrefix.length);
@@ -323,13 +374,19 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
     },
 
     async deleteCategory(name: string): Promise<void> {
-      await rootHandle.removeEntry(name, { recursive: true });
+      const { parent, leaf, normalized } = await getParentDirAndLeaf(name);
+      await parent.removeEntry(leaf, { recursive: true });
+      const prefix = `${normalized}/`;
+      for (const [cacheKey, url] of Array.from(objectUrlCache.entries())) {
+        if (cacheKey.startsWith(prefix)) {
+          URL.revokeObjectURL(url);
+          objectUrlCache.delete(cacheKey);
+        }
+      }
     },
 
     async listItems(categoryName: string): Promise<WorkspaceItem[]> {
-      const dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: false,
-      });
+      const dir = await getCategoryDir(categoryName, false);
       const items: WorkspaceItem[] = [];
       for await (const [name, entry] of dir.entries()) {
         if (entry.kind === 'file' && !name.startsWith('.') && getExtension(name)) {
@@ -351,9 +408,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       item: WorkspaceItem,
       previousFileName?: string
     ): Promise<WorkspaceItem> {
-      const dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: true,
-      });
+      const dir = await getCategoryDir(categoryName, true);
       const nextFileName =
         item.extension === 'html'
           ? sanitizeHtmlFileName(item.fileName || item.title)
@@ -389,9 +444,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
     },
 
     async deleteItem(categoryName: string, fileName: string): Promise<void> {
-      const dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: false,
-      });
+      const dir = await getCategoryDir(categoryName, false);
       await dir.removeEntry(fileName);
     },
 
@@ -400,9 +453,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       file: Blob,
       suggestedName?: string
     ) {
-      const dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: true,
-      });
+      const dir = await getCategoryDir(categoryName, true);
       const assetsDir = await dir.getDirectoryHandle('assets', { create: true });
       const ext = inferExtensionFromMime(file.type, suggestedName);
       const stamp = new Date()
@@ -449,9 +500,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
 
       try {
         const parts = cleanRel.split('/').filter(Boolean);
-        let dir = await rootHandle.getDirectoryHandle(categoryName, {
-          create: false,
-        });
+        let dir = await getCategoryDir(categoryName, false);
         for (let i = 0; i < parts.length - 1; i++) {
           dir = await dir.getDirectoryHandle(parts[i], { create: false });
         }
@@ -470,9 +519,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
     async listCategoryMedia(categoryName: string): Promise<MediaAsset[]> {
       const list: MediaAsset[] = [];
       try {
-        const dir = await rootHandle.getDirectoryHandle(categoryName, {
-          create: false,
-        });
+        const dir = await getCategoryDir(categoryName, false);
         const assetsDir = await dir.getDirectoryHandle('assets', {
           create: false,
         });
@@ -524,9 +571,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       const parts = cleanRel.split('/').filter(Boolean);
       if (parts.length === 0) return;
 
-      let dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: false,
-      });
+      let dir = await getCategoryDir(categoryName, false);
       for (let i = 0; i < parts.length - 1; i++) {
         dir = await dir.getDirectoryHandle(parts[i], { create: false });
       }
@@ -538,9 +583,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       fileName: string,
       rawContent: string
     ): Promise<void> {
-      const dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: true,
-      });
+      const dir = await getCategoryDir(categoryName, true);
       const fileHandle = await dir.getFileHandle(fileName, { create: true });
       const writable = await fileHandle.createWritable();
       await writable.write(rawContent);
@@ -556,9 +599,7 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       const parts = cleanRel.split('/').filter(Boolean);
       if (parts.length === 0) return;
 
-      let dir = await rootHandle.getDirectoryHandle(categoryName, {
-        create: true,
-      });
+      let dir = await getCategoryDir(categoryName, true);
       for (let i = 0; i < parts.length - 1; i++) {
         dir = await dir.getDirectoryHandle(parts[i], { create: true });
       }
@@ -858,10 +899,26 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
     },
 
     async createCategory(name: string): Promise<void> {
-      const safe = name.trim().replace(/[\\/:*?"<>|]/g, '_');
-      if (!safe) throw new Error('カテゴリ名を入力してください。');
+      const parts = parseCategorySegments(name);
+      if (parts.length === 0) {
+        throw new Error(
+          '有効なカテゴリ名を入力してください。（assets や . 始まりは使用できません）'
+        );
+      }
+      const pathsToEnsure = parts.map((_, idx) =>
+        parts.slice(0, idx + 1).join('/')
+      );
       const tx = db.transaction('categories', 'readwrite');
-      tx.objectStore('categories').put({ name: safe, createdAt: Date.now() });
+      const store = tx.objectStore('categories');
+      const now = Date.now();
+      for (const path of pathsToEnsure) {
+        const req = store.get(path);
+        req.onsuccess = () => {
+          if (!req.result) {
+            store.put({ name: path, createdAt: now });
+          }
+        };
+      }
       await new Promise<void>((res, rej) => {
         tx.oncomplete = () => res();
         tx.onerror = () => rej(tx.error);
@@ -869,33 +926,32 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
     },
 
     async renameCategory(oldName: string, newName: string): Promise<string> {
-      const safe = newName.trim().replace(/[\\/:*?"<>|]/g, '_');
-      if (!safe) throw new Error('カテゴリ名を入力してください。');
-      if (safe === oldName) return oldName;
+      const oldParts = parseCategorySegments(oldName);
+      const newParts = parseCategorySegments(newName);
+      const oldPath = oldParts.join('/');
+      const safe = newParts.join('/');
+      if (!safe) {
+        throw new Error(
+          '有効なカテゴリ名を入力してください。（assets や . 始まりは使用できません）'
+        );
+      }
+      if (safe === oldPath) return oldPath;
+      if (isDescendantOrSelfCategory(safe, oldPath)) {
+        throw new Error('自分自身の配下にカテゴリを移動することはできません。');
+      }
 
       const checkTx = db.transaction(
         ['categories', 'files', 'assets'],
         'readonly'
       );
-      const oldCatReq = checkTx.objectStore('categories').get(oldName);
-      const existingNewReq = checkTx.objectStore('categories').get(safe);
-      const filesReq = checkTx
-        .objectStore('files')
-        .index('categoryName')
-        .getAll(oldName);
-      const assetsReq = checkTx
-        .objectStore('assets')
-        .index('categoryName')
-        .getAll(oldName);
+      const catsReq = checkTx.objectStore('categories').getAll();
+      const filesReq = checkTx.objectStore('files').getAll();
+      const assetsReq = checkTx.objectStore('assets').getAll();
 
-      const [oldCat, existingNew, files, assets] = await Promise.all([
-        new Promise<{ name: string; createdAt?: number } | undefined>((res) => {
-          oldCatReq.onsuccess = () => res(oldCatReq.result);
-          oldCatReq.onerror = () => res(undefined);
-        }),
-        new Promise<{ name: string } | undefined>((res) => {
-          existingNewReq.onsuccess = () => res(existingNewReq.result);
-          existingNewReq.onerror = () => res(undefined);
+      const [allCats, allFiles, allAssets] = await Promise.all([
+        new Promise<Array<{ name: string; createdAt?: number }>>((res) => {
+          catsReq.onsuccess = () => res(catsReq.result || []);
+          catsReq.onerror = () => res([]);
         }),
         new Promise<VirtualFileRecord[]>((res) => {
           filesReq.onsuccess = () => res(filesReq.result || []);
@@ -907,10 +963,11 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
         }),
       ]);
 
-      if (existingNew) {
+      if (allCats.some((c) => c.name === safe)) {
         throw new Error('同じ名前のカテゴリが既に存在します。');
       }
 
+      const existingCatSet = new Set(allCats.map((c) => c.name));
       const writeTx = db.transaction(
         ['categories', 'files', 'assets'],
         'readwrite'
@@ -919,28 +976,47 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
       const fileStore = writeTx.objectStore('files');
       const assetStore = writeTx.objectStore('assets');
 
-      catStore.delete(oldName);
-      catStore.put({
-        name: safe,
-        createdAt: oldCat?.createdAt ?? Date.now(),
-      });
+      for (const anc of getCategoryAncestorPaths(safe)) {
+        if (!existingCatSet.has(anc)) {
+          catStore.put({ name: anc, createdAt: Date.now() });
+        }
+      }
 
-      for (const f of files) {
+      const targetCats = allCats.filter((c) =>
+        isDescendantOrSelfCategory(c.name, oldPath)
+      );
+      if (targetCats.length === 0) {
+        catStore.put({ name: safe, createdAt: Date.now() });
+      } else {
+        for (const c of targetCats) {
+          catStore.delete(c.name);
+          catStore.put({
+            name: replaceCategoryPrefix(c.name, oldPath, safe),
+            createdAt: c.createdAt ?? Date.now(),
+          });
+        }
+      }
+
+      for (const f of allFiles) {
+        if (!isDescendantOrSelfCategory(f.categoryName, oldPath)) continue;
+        const nextCat = replaceCategoryPrefix(f.categoryName, oldPath, safe);
         fileStore.delete(f.key);
         fileStore.put({
           ...f,
-          key: `${safe}/${f.fileName}`,
-          categoryName: safe,
+          key: `${nextCat}/${f.fileName}`,
+          categoryName: nextCat,
         } satisfies VirtualFileRecord);
       }
 
-      for (const a of assets) {
+      for (const a of allAssets) {
+        if (!isDescendantOrSelfCategory(a.categoryName, oldPath)) continue;
+        const nextCat = replaceCategoryPrefix(a.categoryName, oldPath, safe);
         assetStore.delete(a.key);
-        const newKey = `${safe}/${a.relativePath}`;
+        const newKey = `${nextCat}/${a.relativePath}`;
         assetStore.put({
           ...a,
           key: newKey,
-          categoryName: safe,
+          categoryName: nextCat,
         } satisfies VirtualAssetRecord);
 
         const cachedUrl = objectUrlCache.get(a.key);
@@ -959,24 +1035,55 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
     },
 
     async deleteCategory(name: string): Promise<void> {
+      const targetPath = normalizeCategoryPath(name) || name;
+      const readTx = db.transaction(
+        ['categories', 'files', 'assets'],
+        'readonly'
+      );
+      const catsReq = readTx.objectStore('categories').getAll();
+      const filesReq = readTx.objectStore('files').getAll();
+      const assetsReq = readTx.objectStore('assets').getAll();
+
+      const [allCats, allFiles, allAssets] = await Promise.all([
+        new Promise<Array<{ name: string }>>((res) => {
+          catsReq.onsuccess = () => res(catsReq.result || []);
+          catsReq.onerror = () => res([]);
+        }),
+        new Promise<VirtualFileRecord[]>((res) => {
+          filesReq.onsuccess = () => res(filesReq.result || []);
+          filesReq.onerror = () => res([]);
+        }),
+        new Promise<VirtualAssetRecord[]>((res) => {
+          assetsReq.onsuccess = () => res(assetsReq.result || []);
+          assetsReq.onerror = () => res([]);
+        }),
+      ]);
+
       const tx = db.transaction(['categories', 'files', 'assets'], 'readwrite');
-      tx.objectStore('categories').delete(name);
+      const catStore = tx.objectStore('categories');
+      const fileStore = tx.objectStore('files');
+      const assetStore = tx.objectStore('assets');
 
-      const fileIndex = tx.objectStore('files').index('categoryName');
-      const fileKeysReq = fileIndex.getAllKeys(name);
-      fileKeysReq.onsuccess = () => {
-        for (const k of fileKeysReq.result) {
-          tx.objectStore('files').delete(k);
+      for (const c of allCats) {
+        if (isDescendantOrSelfCategory(c.name, targetPath)) {
+          catStore.delete(c.name);
         }
-      };
-
-      const assetIndex = tx.objectStore('assets').index('categoryName');
-      const assetKeysReq = assetIndex.getAllKeys(name);
-      assetKeysReq.onsuccess = () => {
-        for (const k of assetKeysReq.result) {
-          tx.objectStore('assets').delete(k);
+      }
+      for (const f of allFiles) {
+        if (isDescendantOrSelfCategory(f.categoryName, targetPath)) {
+          fileStore.delete(f.key);
         }
-      };
+      }
+      for (const a of allAssets) {
+        if (isDescendantOrSelfCategory(a.categoryName, targetPath)) {
+          assetStore.delete(a.key);
+          const cached = objectUrlCache.get(a.key);
+          if (cached) {
+            URL.revokeObjectURL(cached);
+            objectUrlCache.delete(a.key);
+          }
+        }
+      }
 
       await new Promise<void>((res, rej) => {
         tx.oncomplete = () => res();
@@ -1183,10 +1290,21 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
       rawContent: string,
       updatedAt: number
     ): Promise<void> {
+      const normalizedCat = normalizeCategoryPath(categoryName) || categoryName;
+      const pathsToEnsure = [
+        ...getCategoryAncestorPaths(normalizedCat),
+        normalizedCat,
+      ];
       const catTx = db.transaction('categories', 'readwrite');
-      catTx
-        .objectStore('categories')
-        .put({ name: categoryName, createdAt: updatedAt || Date.now() });
+      const catStore = catTx.objectStore('categories');
+      for (const path of pathsToEnsure) {
+        const req = catStore.get(path);
+        req.onsuccess = () => {
+          if (!req.result) {
+            catStore.put({ name: path, createdAt: updatedAt || Date.now() });
+          }
+        };
+      }
       await new Promise<void>((res, rej) => {
         catTx.oncomplete = () => res();
         catTx.onerror = () => rej(catTx.error);
@@ -1194,8 +1312,8 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
 
       const tx = db.transaction('files', 'readwrite');
       tx.objectStore('files').put({
-        key: `${categoryName}/${fileName}`,
-        categoryName,
+        key: `${normalizedCat}/${fileName}`,
+        categoryName: normalizedCat,
         fileName,
         rawContent,
         updatedAt: updatedAt || Date.now(),

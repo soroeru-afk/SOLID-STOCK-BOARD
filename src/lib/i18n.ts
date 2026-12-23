@@ -45,6 +45,10 @@ export interface UiDictionary {
   newCategoryTitle: string;
   newCategoryLabel: string;
   newCategoryPlaceholder: string;
+  newSubcategoryTitle: string;
+  newSubcategoryLabel: string;
+  newSubcategoryPlaceholder: string;
+  expandSubcategoriesTitle: string;
   createBtn: string;
   noCategories: string;
   deleteCategoryTitle: string;
@@ -388,8 +392,12 @@ const JA: UiDictionary = {
 
   categoriesTitle: 'カテゴリ',
   newCategoryTitle: '新規カテゴリフォルダを作成',
-  newCategoryLabel: '新規サブフォルダ名',
+  newCategoryLabel: '新規カテゴリーフォルダ名',
   newCategoryPlaceholder: '例: 新規企画',
+  newSubcategoryTitle: 'このカテゴリ内にサブカテゴリを作成',
+  newSubcategoryLabel: '新規サブカテゴリ名',
+  newSubcategoryPlaceholder: '例: 実験案',
+  expandSubcategoriesTitle: 'サブカテゴリを開く / 閉じる',
   createBtn: '作成',
   noCategories: 'サブフォルダがありません。右上の「＋」から作成できます。',
   deleteCategoryTitle: 'カテゴリフォルダを削除',
@@ -730,8 +738,12 @@ const EN: UiDictionary = {
 
   categoriesTitle: 'CATEGORIES',
   newCategoryTitle: 'Create new category folder',
-  newCategoryLabel: 'New Subfolder Name',
+  newCategoryLabel: 'New Category Folder Name',
   newCategoryPlaceholder: 'e.g. New Ideas',
+  newSubcategoryTitle: 'Create subcategory inside this folder',
+  newSubcategoryLabel: 'New Subcategory Name',
+  newSubcategoryPlaceholder: 'e.g. Experiments',
+  expandSubcategoriesTitle: 'Expand / Collapse subcategories',
   createBtn: 'Create',
   noCategories: 'No subfolders found. Click "+" above to create one.',
   deleteCategoryTitle: 'Delete category folder',
