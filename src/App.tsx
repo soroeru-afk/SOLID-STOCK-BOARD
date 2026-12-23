@@ -146,7 +146,9 @@ const DEFAULT_WIDTHS: PaneWidths = {
   panel: 290,
 };
 
-const MIN_EDITOR_WIDTH = 630;
+const MAX_LEFT_WIDTH = 520;
+const MAX_CENTER_WIDTH = 600;
+const MIN_EDITOR_WIDTH = 560;
 
 const THEME_META: Record<
   AppTheme,
@@ -440,7 +442,7 @@ export default function App({ initialWorkspace }: AppProps) {
         if (pane === 'left') {
           const proposed = startWidth + delta;
           const maxByEditor = Math.min(
-            380,
+            MAX_LEFT_WIDTH,
             Math.max(
               150,
               containerWidth -
@@ -451,12 +453,14 @@ export default function App({ initialWorkspace }: AppProps) {
             )
           );
           const hardMax =
-            proposed > startWidth ? Math.max(startWidth, maxByEditor) : 380;
+            proposed > startWidth
+              ? Math.max(startWidth, maxByEditor)
+              : MAX_LEFT_WIDTH;
           nextVal = Math.min(hardMax, Math.max(150, proposed));
         } else if (pane === 'center') {
           const proposed = startWidth + delta;
           const maxByEditor = Math.min(
-            500,
+            MAX_CENTER_WIDTH,
             Math.max(
               210,
               containerWidth -
@@ -467,7 +471,9 @@ export default function App({ initialWorkspace }: AppProps) {
             )
           );
           const hardMax =
-            proposed > startWidth ? Math.max(startWidth, maxByEditor) : 500;
+            proposed > startWidth
+              ? Math.max(startWidth, maxByEditor)
+              : MAX_CENTER_WIDTH;
           nextVal = Math.min(hardMax, Math.max(210, proposed));
         } else {
           const proposed = startWidth - delta;

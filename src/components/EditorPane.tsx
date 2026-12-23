@@ -1443,7 +1443,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     if (!item) {
       return (
         <main
-          className="relative flex flex-1 min-w-[630px] flex-col overflow-hidden bg-[var(--bg-app)]"
+          className="relative flex flex-1 min-w-[560px] flex-col overflow-hidden bg-[var(--bg-app)]"
           onDragEnter={(e) => {
             if (!hasFileTransfer(e)) return;
             e.preventDefault();
@@ -1857,7 +1857,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     return (
       <main
-        className="relative flex flex-1 min-w-[630px] flex-col overflow-hidden bg-[var(--bg-app)]"
+        className="relative flex flex-1 min-w-[560px] flex-col overflow-hidden bg-[var(--bg-app)]"
         onDragEnter={(e) => {
           if (!hasFileTransfer(e)) return;
           e.preventDefault();
@@ -1985,7 +1985,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 onChange={(e) =>
                   onUpdateSettings({ speechVoice: e.target.value })
                 }
-                className="h-full max-w-[110px] cursor-pointer truncate border-l border-[var(--border-main)] bg-transparent px-1.5 text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
+                className="h-full max-w-[92px] cursor-pointer truncate border-l border-[var(--border-main)] bg-transparent px-1.5 text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
               >
                 {ttsVoices.map((v) => (
                   <option
