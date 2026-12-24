@@ -157,11 +157,11 @@ const MIN_EDITOR_WIDTH = 560;
 
 const THEME_META: Record<
   AppTheme,
-  { label: string; swatch: string; next: AppTheme }
+  { label: string; swatch: string; themeColor: string; next: AppTheme }
 > = {
-  black: { label: 'BLACK', swatch: '#0F1216', next: 'gray' },
-  gray: { label: 'GRAY', swatch: '#D5D8DC', next: 'mono' },
-  mono: { label: 'MONO', swatch: '#FFFFFF', next: 'black' },
+  black: { label: 'BLACK', swatch: '#0F1216', themeColor: '#0F1216', next: 'gray' },
+  gray: { label: 'GRAY', swatch: '#D5D8DC', themeColor: '#D8D8D8', next: 'mono' },
+  mono: { label: 'MONO', swatch: '#FFFFFF', themeColor: '#FFFFFF', next: 'black' },
 };
 
 function loadInitialSettings(): EditorSettings {
@@ -230,6 +230,16 @@ export default function App({ initialWorkspace }: AppProps) {
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
+
+  useEffect(() => {
+    const themeColor = THEME_META[settings.theme]?.themeColor || '#0F1216';
+    document.documentElement.setAttribute('data-theme', settings.theme);
+    document.body.style.backgroundColor = themeColor;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', themeColor);
+    }
+  }, [settings.theme]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
