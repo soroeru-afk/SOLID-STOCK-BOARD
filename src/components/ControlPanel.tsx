@@ -943,24 +943,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           <div className="text-[11px] font-medium text-[var(--text-secondary)]">
             {dict.audioVoiceLabel}
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {LOCAL_EDGE_VOICE_OPTIONS.map((v) => {
-              const isSelected = activeVoiceId === v.id;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({ speechVoice: v.id })}
-                  className={`border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                      : 'border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {v.shortLabel || v.label}
-                </button>
-              );
-            })}
+          <div
+            title={activeVoiceOpt?.label || activeVoiceId}
+            className="flex items-center gap-1.5 border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)]"
+          >
+            <Volume2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="min-w-0 flex-1 truncate">
+              {activeVoiceOpt?.shortLabel || activeVoiceOpt?.label || activeVoiceId}
+            </span>
           </div>
           <select
             aria-label={dict.speechVoiceSelectAria}
