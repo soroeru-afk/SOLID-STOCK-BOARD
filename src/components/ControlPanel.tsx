@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   Download,
@@ -39,6 +40,7 @@ import {
   isLocalEdgeVoiceId,
   LOCAL_EDGE_VOICE_OPTIONS,
   playLocalEdgeTtsQueue,
+  playLocalEdgeTtsSegments,
   resolveVoiceParams,
   stopLocalEdgeTts,
   subscribeLocalEdgeTtsState,
@@ -665,6 +667,163 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       }
     };
 
+    const dualVoiceEnabled = settings.archiveDualVoice ?? true;
+    const rawUserVoice = settings.archiveUserVoice ?? '';
+    const rawAiVoice = settings.archiveAiVoice ?? '';
+    const effectiveUserVoiceId =
+      rawUserVoice &&
+      (isLocalEdgeVoiceId(rawUserVoice) ||
+        ttsVoices.some((v) => v.id === rawUserVoice))
+        ? rawUserVoice
+        : activeVoiceId;
+    const effectiveAiVoiceId =
+      rawAiVoice &&
+      (isLocalEdgeVoiceId(rawAiVoice) ||
+        ttsVoices.some((v) => v.id === rawAiVoice))
+        ? rawAiVoice
+        : activeVoiceId;
+
+    const handleToggleTestDualAudio = async () => {
+      if (isTestPlaying) {
+        stopTestAudio();
+        return;
+      }
+      onStopNoteSpeech();
+      stopTestAudio();
+      const mySession = testSessionRef.current;
+      setIsTestPlaying(true);
+
+      const userOpt = ttsVoices.find((v) => v.id === effectiveUserVoiceId);
+      const aiOpt = ttsVoices.find((v) => v.id === effectiveAiVoiceId);
+      const userParams = resolveVoiceParams(
+        effectiveUserVoiceId,
+        settings.voiceRates,
+        settings.voicePitches,
+        settings.voiceVolumes,
+        userOpt?.label
+      );
+      const aiParams = resolveVoiceParams(
+        effectiveAiVoiceId,
+        settings.voiceRates,
+        settings.voicePitches,
+        settings.voiceVolumes,
+        aiOpt?.label
+      );
+
+      if (
+        isLocalEdgeVoiceId(effectiveUserVoiceId) &&
+        isLocalEdgeVoiceId(effectiveAiVoiceId)
+      ) {
+        isLocalTestRef.current = true;
+        void playLocalEdgeTtsSegments({
+          segments: [
+            {
+              text: dict.speechUserSampleText,
+              voiceId: effectiveUserVoiceId,
+              speed: userParams.rate,
+              pitch: userParams.pitch,
+              volume: userParams.volume,
+            },
+            {
+              text: dict.speechAiSampleText,
+              voiceId: effectiveAiVoiceId,
+              speed: aiParams.rate,
+              pitch: aiParams.pitch,
+              volume: aiParams.volume,
+            },
+          ],
+          onComplete: () => {
+            if (testSessionRef.current === mySession) {
+              isLocalTestRef.current = false;
+              setIsTestPlaying(false);
+            }
+          },
+          onError: () => {
+            if (testSessionRef.current === mySession) {
+              isLocalTestRef.current = false;
+              setIsTestPlaying(false);
+              void onCheckLocalEdge();
+            }
+          },
+        });
+        return;
+      }
+
+      const speakSampleStep = (
+        text: string,
+        voiceId: string,
+        opt: TtsVoiceOption | undefined,
+        params: { rate: number; pitch: number; volume: number }
+      ) =>
+        new Promise<boolean>((resolve) => {
+          if (testSessionRef.current !== mySession) {
+            resolve(false);
+            return;
+          }
+          if (isLocalEdgeVoiceId(voiceId)) {
+            isLocalTestRef.current = true;
+            void playLocalEdgeTtsQueue({
+              text,
+              voiceId,
+              speed: params.rate,
+              pitch: params.pitch,
+              volume: params.volume,
+              onComplete: () => {
+                isLocalTestRef.current = false;
+                resolve(testSessionRef.current === mySession);
+              },
+              onError: () => {
+                isLocalTestRef.current = false;
+                if (testSessionRef.current === mySession) {
+                  void onCheckLocalEdge();
+                }
+                resolve(false);
+              },
+            });
+          } else if (
+            typeof window !== 'undefined' &&
+            'speechSynthesis' in window
+          ) {
+            const utter = new SpeechSynthesisUtterance(text);
+            const voices = window.speechSynthesis.getVoices();
+            const matched = voices.find(
+              (v) =>
+                `browser:${v.voiceURI || v.name}` === voiceId ||
+                v.name === opt?.voiceName
+            );
+            if (matched) utter.voice = matched;
+            utter.lang = matched?.lang || 'ja-JP';
+            utter.rate = params.rate;
+            utter.pitch = params.pitch;
+            utter.volume = params.volume;
+            utter.onend = () => resolve(testSessionRef.current === mySession);
+            utter.onerror = () => resolve(false);
+            window.speechSynthesis.speak(utter);
+          } else {
+            resolve(false);
+          }
+        });
+
+      const okFirst = await speakSampleStep(
+        dict.speechUserSampleText,
+        effectiveUserVoiceId,
+        userOpt,
+        userParams
+      );
+      if (okFirst && testSessionRef.current === mySession) {
+        await speakSampleStep(
+          dict.speechAiSampleText,
+          effectiveAiVoiceId,
+          aiOpt,
+          aiParams
+        );
+      }
+      if (testSessionRef.current === mySession) {
+        isLocalTestRef.current = false;
+        setIsTestPlaying(false);
+      }
+    };
+
     const updateVoiceParam = (
       kind: 'rate' | 'pitch' | 'volume',
       value: number
@@ -843,6 +1002,140 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </>
           )}
         </button>
+
+        {/* Archive Dual Voice Settings (My Prompt vs AI Response) */}
+        <div className="space-y-2 border border-[var(--border-main)] bg-[var(--bg-input)] p-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="truncate font-mono-tabular text-[10px] font-semibold text-[var(--text-secondary)]">
+              {dict.audioDualVoiceSectionLabel}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {dualVoiceEnabled && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      archiveUserVoice: effectiveAiVoiceId,
+                      archiveAiVoice: effectiveUserVoiceId,
+                    })
+                  }
+                  title={dict.audioSwapRoleVoicesTitle}
+                  aria-label={dict.audioSwapRoleVoicesTitle}
+                  className="flex h-5 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <ArrowLeftRight className="h-2.5 w-2.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ archiveDualVoice: !dualVoiceEnabled })
+                }
+                title={dict.audioDualVoiceToggleTitle}
+                aria-pressed={dualVoiceEnabled}
+                className={`h-5 border px-2 font-mono-tabular text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                  dualVoiceEnabled
+                    ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {dualVoiceEnabled
+                  ? dict.audioDualVoiceOn
+                  : dict.audioDualVoiceOff}
+              </button>
+            </div>
+          </div>
+
+          {dualVoiceEnabled && (
+            <div className="space-y-1.5">
+              <div>
+                <div className="mb-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                  {dict.audioUserVoiceLabel}
+                </div>
+                <select
+                  aria-label={dict.audioUserVoiceLabel}
+                  value={rawUserVoice}
+                  onChange={(e) =>
+                    onUpdateSettings({ archiveUserVoice: e.target.value })
+                  }
+                  className="w-full cursor-pointer border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option
+                    value=""
+                    className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                  >
+                    {dict.audioVoiceUseDefault}
+                  </option>
+                  {ttsVoices.map((v) => (
+                    <option
+                      key={`user-${v.id}`}
+                      value={v.id}
+                      className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                    >
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="mb-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                  {dict.audioAiVoiceLabel}
+                </div>
+                <select
+                  aria-label={dict.audioAiVoiceLabel}
+                  value={rawAiVoice}
+                  onChange={(e) =>
+                    onUpdateSettings({ archiveAiVoice: e.target.value })
+                  }
+                  className="w-full cursor-pointer border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option
+                    value=""
+                    className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                  >
+                    {dict.audioVoiceUseDefault}
+                  </option>
+                  {ttsVoices.map((v) => (
+                    <option
+                      key={`ai-${v.id}`}
+                      value={v.id}
+                      className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                    >
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleTestDualAudio()}
+                className={`flex w-full items-center justify-center gap-1.5 border px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                  isTestPlaying
+                    ? 'border-[#DC2626] bg-[#DC2626] text-white hover:bg-[#EF4444]'
+                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                {isTestPlaying ? (
+                  <>
+                    <Square className="h-2.5 w-2.5 shrink-0 fill-current" />
+                    <span>{dict.audioTestStop}</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
+                    <span>{dict.audioTestDualPlay}</span>
+                  </>
+                )}
+              </button>
+
+              <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                {dict.audioDualVoiceHint}
+              </p>
+            </div>
+          )}
+        </div>
 
         {/* Speed, Volume, Pitch Sliders */}
         <div className="space-y-2.5 border-t border-[var(--border-main)] pt-2.5">

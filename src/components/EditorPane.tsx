@@ -97,6 +97,7 @@ import {
   stripExtension,
 } from '../lib/markdown';
 import {
+  AiSearchArchiveTurn,
   extractMarkdownHeadings,
   isAiSearchArchiveHtml,
   MarkdownHeadingItem,
@@ -121,14 +122,16 @@ import {
   buildReadableTextFromItem,
   isLocalEdgeVoiceId,
   LOCAL_EDGE_VOICE_OPTIONS,
+  LocalEdgeTtsSegmentInput,
   pauseLocalEdgeTts,
-  playLocalEdgeTtsQueue,
+  playLocalEdgeTtsSegments,
   resolveVoiceParams,
   resumeLocalEdgeTts,
   splitTextChunksWithOffsets,
   stopLocalEdgeTts,
   TtsVoiceOption,
   updateLocalEdgeTtsVolume,
+  VoiceParameters,
 } from '../lib/localEdgeTts';
 import { findMatchRanges } from '../lib/searchHighlight';
 
@@ -147,30 +150,49 @@ function isInsideTtsIgnore(node: Node, root: HTMLElement): boolean {
   return Boolean(ignored && root.contains(ignored));
 }
 
-function collectReadableDomText(
+type TtsRole = 'default' | 'user' | 'ai';
+
+interface ReadableDomSpan {
+  role: TtsRole;
+  startOffset: number;
+  endOffset: number;
+}
+
+type ReadableStopTarget =
+  | { kind: 'caret'; node: Node; offset: number }
+  | { kind: 'element'; element: Element };
+
+function collectReadableDomSegments(
   root: HTMLElement,
-  stopNode?: Node | null,
-  stopOffset = 0
-): { fullText: string; clickOffset: number } {
-  if (stopNode && isInsideTtsIgnore(stopNode, root)) {
-    return { fullText: '', clickOffset: -1 };
+  stopTarget?: ReadableStopTarget
+): { fullText: string; spans: ReadableDomSpan[]; targetOffset: number } {
+  if (
+    stopTarget?.kind === 'caret' &&
+    isInsideTtsIgnore(stopTarget.node, root)
+  ) {
+    return { fullText: '', spans: [], targetOffset: -1 };
   }
 
-  let resolvedStopNode: Node | null = stopNode ?? null;
-  let resolvedStopOffset = stopOffset;
+  let resolvedStopNode: Node | null =
+    stopTarget?.kind === 'caret' ? stopTarget.node : null;
+  let resolvedStopOffset =
+    stopTarget?.kind === 'caret' ? stopTarget.offset : 0;
   if (resolvedStopNode && resolvedStopNode.nodeType === Node.ELEMENT_NODE) {
-    const child = resolvedStopNode.childNodes[stopOffset];
+    const child = resolvedStopNode.childNodes[resolvedStopOffset];
     if (child) {
       resolvedStopNode = child;
       resolvedStopOffset = 0;
     }
   }
+  const stopElement =
+    stopTarget?.kind === 'element' ? stopTarget.element : null;
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let current: Node | null;
   let buffer = '';
   let lastBlock: Element | null = null;
-  let clickOffset = -1;
+  let targetOffset = stopTarget ? -1 : 0;
+  const spans: ReadableDomSpan[] = [];
 
   while ((current = walker.nextNode())) {
     const textNode = current as Text;
@@ -178,31 +200,104 @@ function collectReadableDomText(
     const val = textNode.nodeValue ?? '';
     if (!val) continue;
 
+    const rawRole =
+      textNode.parentElement
+        ?.closest('[data-tts-role]')
+        ?.getAttribute('data-tts-role') ?? null;
+    const role: TtsRole =
+      rawRole === 'user' || rawRole === 'ai' ? rawRole : 'default';
+
     const blockEl = textNode.parentElement?.closest(BLOCK_ANCESTOR_SELECTOR) ?? null;
     if (lastBlock !== null && blockEl !== lastBlock && buffer && !buffer.endsWith('\n')) {
       buffer += '\n';
     }
     lastBlock = blockEl;
 
-    if (clickOffset === -1 && resolvedStopNode) {
-      if (resolvedStopNode === textNode) {
-        clickOffset =
-          buffer.length + Math.max(0, Math.min(resolvedStopOffset, val.length));
-      } else if (
-        resolvedStopNode.nodeType === Node.ELEMENT_NODE &&
-        (resolvedStopNode.contains(textNode) ||
-          (resolvedStopNode.compareDocumentPosition(textNode) &
+    const startAt = buffer.length;
+
+    if (targetOffset === -1) {
+      if (stopElement) {
+        if (
+          stopElement.contains(textNode) ||
+          (stopElement.compareDocumentPosition(textNode) &
             Node.DOCUMENT_POSITION_FOLLOWING) !==
-            0)
-      ) {
-        clickOffset = buffer.length;
+            0
+        ) {
+          targetOffset = startAt;
+        }
+      } else if (resolvedStopNode) {
+        if (resolvedStopNode === textNode) {
+          targetOffset =
+            startAt + Math.max(0, Math.min(resolvedStopOffset, val.length));
+        } else if (
+          resolvedStopNode.nodeType === Node.ELEMENT_NODE &&
+          (resolvedStopNode.contains(textNode) ||
+            (resolvedStopNode.compareDocumentPosition(textNode) &
+              Node.DOCUMENT_POSITION_FOLLOWING) !==
+              0)
+        ) {
+          targetOffset = startAt;
+        }
       }
     }
 
     buffer += val;
+    const endAt = buffer.length;
+
+    const prevSpan = spans[spans.length - 1];
+    if (prevSpan && prevSpan.role === role) {
+      prevSpan.endOffset = endAt;
+    } else {
+      spans.push({ role, startOffset: startAt, endOffset: endAt });
+    }
   }
 
-  return { fullText: buffer, clickOffset };
+  return { fullText: buffer, spans, targetOffset };
+}
+
+function buildArchiveReadableFromTurns(
+  turns: AiSearchArchiveTurn[],
+  targetTurnId?: string
+): { fullText: string; spans: ReadableDomSpan[]; targetOffset: number } {
+  let buffer = '';
+  const spans: ReadableDomSpan[] = [];
+  let targetOffset = targetTurnId ? -1 : 0;
+  let matchedTurnPending = false;
+
+  for (const turn of turns) {
+    if (targetTurnId && turn.id === targetTurnId) {
+      matchedTurnPending = true;
+    }
+    const parts: Array<{ role: TtsRole; text: string }> = [
+      { role: 'user', text: turn.userText.trim() },
+      { role: 'ai', text: turn.aiText.trim() },
+    ];
+    for (const part of parts) {
+      if (!part.text) continue;
+      if (buffer && !buffer.endsWith('\n')) {
+        buffer += '\n';
+      }
+      const startAt = buffer.length;
+      if (matchedTurnPending && targetOffset === -1) {
+        targetOffset = startAt;
+        matchedTurnPending = false;
+      }
+      buffer += part.text;
+      const endAt = buffer.length;
+      const prevSpan = spans[spans.length - 1];
+      if (prevSpan && prevSpan.role === part.role) {
+        prevSpan.endOffset = endAt;
+      } else {
+        spans.push({ role: part.role, startOffset: startAt, endOffset: endAt });
+      }
+    }
+  }
+
+  return {
+    fullText: buffer,
+    spans,
+    targetOffset: targetOffset < 0 ? 0 : targetOffset,
+  };
 }
 
 export type FindReplaceScope = 'all' | 'selection';
@@ -351,11 +446,13 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
     const activeTextRef = useRef<string>('');
+    const activeSpansRef = useRef<ReadableDomSpan[]>([]);
     const resumeOffsetRef = useRef<number>(0);
     const speechGenRef = useRef<number>(0);
     const isSpeakingRef = useRef<boolean>(false);
     const isPausedRef = useRef<boolean>(false);
     const voiceSwitchedWhilePausedRef = useRef<boolean>(false);
+    const mixedBatchCancelRef = useRef<(() => void) | null>(null);
     const prevViewModeRef = useRef<EditorViewMode>(viewMode);
 
     const activeVoiceId =
@@ -375,6 +472,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     activeVoiceIdRef.current = activeVoiceId;
     const activeVoiceParamsRef = useRef(activeVoiceParams);
     activeVoiceParamsRef.current = activeVoiceParams;
+    const currentSegmentVoiceIdRef = useRef(activeVoiceId);
+    const settingsRef = useRef(settings);
+    settingsRef.current = settings;
+    const isAiArchiveRef = useRef(false);
     const ttsVoicesRef = useRef(ttsVoices);
     ttsVoicesRef.current = ttsVoices;
 
@@ -627,6 +728,11 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     const stopAllSpeech = useCallback(() => {
       speechGenRef.current += 1;
+      if (mixedBatchCancelRef.current) {
+        const cancel = mixedBatchCancelRef.current;
+        mixedBatchCancelRef.current = null;
+        cancel();
+      }
       stopLocalEdgeTts();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -637,140 +743,319 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       setSpeechState('idle');
     }, []);
 
+    const resolveRoleSpeechConfig = useCallback((role: TtsRole) => {
+      const curSettings = settingsRef.current;
+      const voices = ttsVoicesRef.current;
+      const defaultVoiceId = activeVoiceIdRef.current;
+
+      let chosenId = defaultVoiceId;
+      if (isAiArchiveRef.current && (curSettings.archiveDualVoice ?? true)) {
+        if (role === 'user' && curSettings.archiveUserVoice) {
+          chosenId = curSettings.archiveUserVoice;
+        } else if (role === 'ai' && curSettings.archiveAiVoice) {
+          chosenId = curSettings.archiveAiVoice;
+        }
+      }
+
+      let voiceOpt = voices.find((v) => v.id === chosenId);
+      if (!voiceOpt && !isLocalEdgeVoiceId(chosenId)) {
+        chosenId = defaultVoiceId;
+        voiceOpt = voices.find((v) => v.id === chosenId);
+      }
+
+      const params = resolveVoiceParams(
+        chosenId,
+        curSettings.voiceRates,
+        curSettings.voicePitches,
+        curSettings.voiceVolumes,
+        voiceOpt?.label
+      );
+
+      return { voiceId: chosenId, voiceOpt, params };
+    }, []);
+
     const speakFromOffset = useCallback(
-      async (offset: number, explicitText?: string) => {
-        const fullText = explicitText ?? activeTextRef.current;
+      async (
+        offset: number,
+        explicitText?: string,
+        explicitSpans?: ReadableDomSpan[]
+      ) => {
+        if (explicitText !== undefined) {
+          activeTextRef.current = explicitText;
+          activeSpansRef.current =
+            explicitSpans && explicitSpans.length > 0
+              ? explicitSpans
+              : [
+                  {
+                    role: 'default',
+                    startOffset: 0,
+                    endOffset: explicitText.length,
+                  },
+                ];
+        }
+        const fullText = activeTextRef.current;
         if (!fullText || offset >= fullText.length) {
           stopAllSpeech();
           return;
         }
-        activeTextRef.current = fullText;
-        const slice = fullText.slice(offset);
-        if (!slice.trim()) {
+        const spans =
+          activeSpansRef.current.length > 0
+            ? activeSpansRef.current
+            : [
+                {
+                  role: 'default' as const,
+                  startOffset: 0,
+                  endOffset: fullText.length,
+                },
+              ];
+
+        interface PlayableSegment {
+          text: string;
+          baseOffset: number;
+          voiceId: string;
+          voiceOpt?: TtsVoiceOption;
+          params: VoiceParameters;
+        }
+
+        const resolvedSegments: PlayableSegment[] = [];
+        for (const sp of spans) {
+          if (sp.endOffset <= offset) continue;
+          const segStart = Math.max(sp.startOffset, offset);
+          const segEnd = sp.endOffset;
+          const segText = fullText.slice(segStart, segEnd);
+          if (!segText.trim()) continue;
+          const cfg = resolveRoleSpeechConfig(sp.role);
+          resolvedSegments.push({
+            text: segText,
+            baseOffset: segStart,
+            voiceId: cfg.voiceId,
+            voiceOpt: cfg.voiceOpt,
+            params: cfg.params,
+          });
+        }
+
+        if (resolvedSegments.length === 0) {
           stopAllSpeech();
           return;
         }
 
         speechGenRef.current += 1;
         const myGen = speechGenRef.current;
+        if (mixedBatchCancelRef.current) {
+          const cancel = mixedBatchCancelRef.current;
+          mixedBatchCancelRef.current = null;
+          cancel();
+        }
         stopLocalEdgeTts();
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
           window.speechSynthesis.cancel();
         }
 
-        const voiceId = activeVoiceIdRef.current;
-        const voiceOpt = ttsVoicesRef.current.find((v) => v.id === voiceId);
-        const params = activeVoiceParamsRef.current;
-
         resumeOffsetRef.current = offset;
+        currentSegmentVoiceIdRef.current = resolvedSegments[0].voiceId;
         isSpeakingRef.current = true;
         isPausedRef.current = false;
         voiceSwitchedWhilePausedRef.current = false;
         setSpeechState('playing');
 
-        if (isLocalEdgeVoiceId(voiceId)) {
-          void playLocalEdgeTtsQueue({
-            text: slice,
-            voiceId,
-            speed: params.rate,
-            pitch: params.pitch,
-            volume: params.volume,
-            baseOffset: offset,
-            onChunkStart: (startOff) => {
-              if (speechGenRef.current !== myGen) return;
-              resumeOffsetRef.current = startOff;
-            },
-            onChunkEnd: (endOff) => {
-              if (speechGenRef.current !== myGen) return;
-              resumeOffsetRef.current = endOff;
-            },
-            onComplete: () => {
-              if (speechGenRef.current !== myGen) return;
-              isSpeakingRef.current = false;
-              isPausedRef.current = false;
-              resumeOffsetRef.current = 0;
-              setSpeechState('idle');
-            },
-            onError: () => {
-              if (speechGenRef.current !== myGen) return;
-              isSpeakingRef.current = false;
-              isPausedRef.current = false;
-              setSpeechState('idle');
-              onStatusNotify(dict.speechLocalUnreachableNotice);
-              void onCheckLocalEdge?.();
-            },
-          });
-          return;
-        }
-
-        if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-          stopAllSpeech();
-          return;
-        }
-
-        const chunks = splitTextChunksWithOffsets(slice);
-        if (chunks.length === 0) {
-          stopAllSpeech();
-          return;
-        }
-
-        const speakChunkAt = (idx: number) => {
-          if (speechGenRef.current !== myGen) return;
-          if (idx >= chunks.length) {
-            isSpeakingRef.current = false;
-            isPausedRef.current = false;
-            resumeOffsetRef.current = 0;
-            setSpeechState('idle');
-            return;
-          }
-
-          const chunk = chunks[idx];
-          const utter = new SpeechSynthesisUtterance(chunk.text);
-          const browserVoices = window.speechSynthesis.getVoices();
-          const matched = browserVoices.find(
-            (v) =>
-              `browser:${v.voiceURI || v.name}` === voiceId ||
-              v.name === voiceOpt?.voiceName
-          );
-          if (matched) {
-            utter.voice = matched;
-          }
-          utter.lang = matched?.lang || 'ja-JP';
-          utter.rate = params.rate;
-          utter.pitch = params.pitch;
-          utter.volume = params.volume;
-
-          utter.onboundary = (ev) => {
-            if (speechGenRef.current !== myGen) return;
-            const charIdx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
-            resumeOffsetRef.current = offset + chunk.startOffset + charIdx;
-          };
-          utter.onend = () => {
-            if (speechGenRef.current !== myGen) return;
-            resumeOffsetRef.current = offset + chunk.endOffset;
-            speakChunkAt(idx + 1);
-          };
-          utter.onerror = () => {
-            if (speechGenRef.current !== myGen) return;
-            isSpeakingRef.current = false;
-            isPausedRef.current = false;
-            setSpeechState('idle');
-          };
-
-          window.speechSynthesis.speak(utter);
+        const resolveLiveVolume = (voiceId: string, fallbackVol: number) => {
+          const liveVal = settingsRef.current.voiceVolumes?.[voiceId];
+          return typeof liveVal === 'number' ? liveVal : fallbackVol;
         };
 
-        speakChunkAt(0);
+        const runBrowserSegment = (seg: PlayableSegment): Promise<boolean> => {
+          return new Promise((resolve) => {
+            if (
+              speechGenRef.current !== myGen ||
+              typeof window === 'undefined' ||
+              !('speechSynthesis' in window)
+            ) {
+              resolve(false);
+              return;
+            }
+            const chunks = splitTextChunksWithOffsets(seg.text);
+            if (chunks.length === 0) {
+              resolve(true);
+              return;
+            }
+
+            currentSegmentVoiceIdRef.current = seg.voiceId;
+
+            const speakChunkAt = (idx: number) => {
+              if (speechGenRef.current !== myGen) {
+                resolve(false);
+                return;
+              }
+              if (idx >= chunks.length) {
+                resolve(true);
+                return;
+              }
+
+              const chunk = chunks[idx];
+              const utter = new SpeechSynthesisUtterance(chunk.text);
+              const browserVoices = window.speechSynthesis.getVoices();
+              const matched = browserVoices.find(
+                (v) =>
+                  `browser:${v.voiceURI || v.name}` === seg.voiceId ||
+                  v.name === seg.voiceOpt?.voiceName
+              );
+              if (matched) {
+                utter.voice = matched;
+              }
+              utter.lang = matched?.lang || 'ja-JP';
+              utter.rate = seg.params.rate;
+              utter.pitch = seg.params.pitch;
+              utter.volume = seg.params.volume;
+
+              utter.onstart = () => {
+                if (speechGenRef.current !== myGen) return;
+                currentSegmentVoiceIdRef.current = seg.voiceId;
+                resumeOffsetRef.current = seg.baseOffset + chunk.startOffset;
+              };
+              utter.onboundary = (ev) => {
+                if (speechGenRef.current !== myGen) return;
+                const charIdx = typeof ev.charIndex === 'number' ? ev.charIndex : 0;
+                resumeOffsetRef.current =
+                  seg.baseOffset + chunk.startOffset + charIdx;
+              };
+              utter.onend = () => {
+                if (speechGenRef.current !== myGen) {
+                  resolve(false);
+                  return;
+                }
+                resumeOffsetRef.current = seg.baseOffset + chunk.endOffset;
+                speakChunkAt(idx + 1);
+              };
+              utter.onerror = () => {
+                if (speechGenRef.current !== myGen) {
+                  resolve(false);
+                  return;
+                }
+                resolve(false);
+              };
+
+              window.speechSynthesis.speak(utter);
+            };
+
+            speakChunkAt(0);
+          });
+        };
+
+        const runLocalEdgeBatch = (batch: PlayableSegment[]): Promise<boolean> => {
+          return new Promise((resolve) => {
+            if (speechGenRef.current !== myGen) {
+              resolve(false);
+              return;
+            }
+            let settled = false;
+            const finish = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              if (mixedBatchCancelRef.current === cancelCurrent) {
+                mixedBatchCancelRef.current = null;
+              }
+              resolve(ok);
+            };
+            const cancelCurrent = () => finish(false);
+            mixedBatchCancelRef.current = cancelCurrent;
+
+            const inputs: LocalEdgeTtsSegmentInput[] = batch.map((seg) => ({
+              text: seg.text,
+              voiceId: seg.voiceId,
+              speed: seg.params.rate,
+              pitch: seg.params.pitch,
+              volume: seg.params.volume,
+              baseOffset: seg.baseOffset,
+            }));
+
+            void playLocalEdgeTtsSegments({
+              segments: inputs,
+              resolveVolume: resolveLiveVolume,
+              onChunkStart: (startOff, _endOff, segVoiceId) => {
+                if (speechGenRef.current !== myGen) return;
+                resumeOffsetRef.current = startOff;
+                currentSegmentVoiceIdRef.current = segVoiceId;
+              },
+              onChunkEnd: (endOff) => {
+                if (speechGenRef.current !== myGen) return;
+                resumeOffsetRef.current = endOff;
+              },
+              onComplete: () => {
+                finish(speechGenRef.current === myGen);
+              },
+              onError: () => {
+                if (speechGenRef.current === myGen) {
+                  onStatusNotify(dict.speechLocalUnreachableNotice);
+                  void onCheckLocalEdge?.();
+                }
+                finish(false);
+              },
+            });
+          });
+        };
+
+        // Group contiguous Local Edge-TTS segments into a single prefetch queue
+        let idx = 0;
+        while (idx < resolvedSegments.length) {
+          if (speechGenRef.current !== myGen) return;
+          const first = resolvedSegments[idx];
+          if (isLocalEdgeVoiceId(first.voiceId)) {
+            const batch: PlayableSegment[] = [];
+            while (
+              idx < resolvedSegments.length &&
+              isLocalEdgeVoiceId(resolvedSegments[idx].voiceId)
+            ) {
+              batch.push(resolvedSegments[idx]);
+              idx += 1;
+            }
+            const ok = await runLocalEdgeBatch(batch);
+            if (!ok || speechGenRef.current !== myGen) {
+              if (speechGenRef.current === myGen) {
+                isSpeakingRef.current = false;
+                isPausedRef.current = false;
+                setSpeechState('idle');
+              }
+              return;
+            }
+          } else {
+            const ok = await runBrowserSegment(first);
+            idx += 1;
+            if (!ok || speechGenRef.current !== myGen) {
+              if (speechGenRef.current === myGen) {
+                isSpeakingRef.current = false;
+                isPausedRef.current = false;
+                setSpeechState('idle');
+              }
+              return;
+            }
+          }
+        }
+
+        if (speechGenRef.current === myGen) {
+          isSpeakingRef.current = false;
+          isPausedRef.current = false;
+          resumeOffsetRef.current = 0;
+          setSpeechState('idle');
+        }
       },
-      [dict.speechLocalUnreachableNotice, onCheckLocalEdge, onStatusNotify, stopAllSpeech]
+      [
+        dict.speechLocalUnreachableNotice,
+        onCheckLocalEdge,
+        onStatusNotify,
+        resolveRoleSpeechConfig,
+        stopAllSpeech,
+      ]
     );
 
     const togglePauseSpeech = useCallback(async () => {
       if (!isSpeakingRef.current) return;
-      const voiceId = activeVoiceIdRef.current;
+      const segVoiceId = currentSegmentVoiceIdRef.current;
 
       if (isPausedRef.current) {
-        if (voiceSwitchedWhilePausedRef.current || !isLocalEdgeVoiceId(voiceId)) {
+        if (
+          voiceSwitchedWhilePausedRef.current ||
+          !isLocalEdgeVoiceId(segVoiceId)
+        ) {
           await speakFromOffset(resumeOffsetRef.current);
         } else {
           await resumeLocalEdgeTts();
@@ -779,13 +1064,18 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           setSpeechState('playing');
         }
       } else {
-        if (isLocalEdgeVoiceId(voiceId)) {
+        if (isLocalEdgeVoiceId(segVoiceId)) {
           await pauseLocalEdgeTts();
           if (!isSpeakingRef.current) return;
           isPausedRef.current = true;
           setSpeechState('paused');
         } else {
           speechGenRef.current += 1;
+          if (mixedBatchCancelRef.current) {
+            const cancel = mixedBatchCancelRef.current;
+            mixedBatchCancelRef.current = null;
+            cancel();
+          }
           if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
             window.speechSynthesis.cancel();
           }
@@ -796,35 +1086,57 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       }
     }, [speakFromOffset]);
 
-    // Relay playback cleanly if voice changes mid-speech
-    const prevVoiceIdRef = useRef(activeVoiceId);
+    // Relay playback cleanly if voice or role-voice settings change mid-speech
+    const voiceConfigSignature = `${activeVoiceId}|${settings.archiveDualVoice ?? true}|${settings.archiveUserVoice ?? ''}|${settings.archiveAiVoice ?? ''}`;
+    const prevVoiceConfigSigRef = useRef(voiceConfigSignature);
     useEffect(() => {
-      if (prevVoiceIdRef.current === activeVoiceId) return;
-      prevVoiceIdRef.current = activeVoiceId;
+      if (prevVoiceConfigSigRef.current === voiceConfigSignature) return;
+      prevVoiceConfigSigRef.current = voiceConfigSignature;
       if (isSpeakingRef.current && !isPausedRef.current) {
         void speakFromOffset(resumeOffsetRef.current);
       } else if (isSpeakingRef.current && isPausedRef.current) {
         voiceSwitchedWhilePausedRef.current = true;
         speechGenRef.current += 1;
+        if (mixedBatchCancelRef.current) {
+          const cancel = mixedBatchCancelRef.current;
+          mixedBatchCancelRef.current = null;
+          cancel();
+        }
         stopLocalEdgeTts();
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
           window.speechSynthesis.cancel();
         }
       }
-    }, [activeVoiceId, speakFromOffset]);
+    }, [voiceConfigSignature, speakFromOffset]);
 
     // Real-time volume update during Local Edge-TTS playback
     useEffect(() => {
-      if (isSpeakingRef.current && isLocalEdgeVoiceId(activeVoiceId)) {
-        updateLocalEdgeTtsVolume(activeVoiceParams.volume);
-      }
-    }, [activeVoiceId, activeVoiceParams.volume]);
+      if (!isSpeakingRef.current) return;
+      const segVoiceId = currentSegmentVoiceIdRef.current;
+      if (!isLocalEdgeVoiceId(segVoiceId)) return;
+      const opt = ttsVoices.find((v) => v.id === segVoiceId);
+      const params = resolveVoiceParams(
+        segVoiceId,
+        settings.voiceRates,
+        settings.voicePitches,
+        settings.voiceVolumes,
+        opt?.label
+      );
+      updateLocalEdgeTtsVolume(params.volume);
+    }, [
+      activeVoiceId,
+      settings.voiceRates,
+      settings.voicePitches,
+      settings.voiceVolumes,
+      ttsVoices,
+    ]);
 
     // Stop speech when switching notes, entering edit-only mode, or unmounting
     useEffect(() => {
       stopAllSpeech();
       resumeOffsetRef.current = 0;
       activeTextRef.current = '';
+      activeSpansRef.current = [];
     }, [item?.id, stopAllSpeech]);
 
     useEffect(() => {
@@ -1446,6 +1758,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     }, [item?.body]);
 
     const isAiArchive = Boolean(archiveDoc);
+    isAiArchiveRef.current = isAiArchive;
     const writingDirection = settings.writingDirection ?? 'horizontal';
     const isVertical = writingDirection === 'vertical';
     const isHtmlPreviewForItem = Boolean(
@@ -1581,6 +1894,90 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         scrollToElementInPreview(`[data-md-heading-line="${heading.lineIndex}"]`);
       },
       [scrollToElementInPreview]
+    );
+
+    const startPlaybackFromTocTarget = useCallback(
+      (tocId: string, selector: string, expandTurnId?: string) => {
+        if (!item) return;
+        setActiveTocId(tocId);
+
+        const runStart = () => {
+          scrollToElementInPreview(selector);
+          const container = previewContentRef.current;
+          if (!isHtmlPreviewForItem && container) {
+            const targetEl = container.querySelector(selector);
+            if (targetEl) {
+              const { fullText, spans, targetOffset } =
+                collectReadableDomSegments(container, {
+                  kind: 'element',
+                  element: targetEl,
+                });
+              const startOff = targetOffset >= 0 ? targetOffset : 0;
+              if (fullText.slice(startOff).trim().length > 0) {
+                void speakFromOffset(startOff, fullText, spans);
+                return;
+              }
+            }
+          }
+
+          if (archiveDoc) {
+            const turnsToUse =
+              visibleArchiveTurns.length > 0
+                ? visibleArchiveTurns
+                : archiveDoc.turns;
+            const { fullText, spans, targetOffset } =
+              buildArchiveReadableFromTurns(turnsToUse, expandTurnId);
+            if (fullText.slice(targetOffset).trim().length > 0) {
+              void speakFromOffset(targetOffset, fullText, spans);
+              return;
+            }
+          }
+
+          const readable = buildReadableTextFromItem(item.body, item.extension);
+          if (readable.trim()) {
+            void speakFromOffset(0, readable);
+          }
+        };
+
+        if (expandTurnId && collapsedTurns[expandTurnId]) {
+          setCollapsedTurns((prev) => ({ ...prev, [expandTurnId]: false }));
+          requestAnimationFrame(() => {
+            requestAnimationFrame(runStart);
+          });
+        } else {
+          runStart();
+        }
+      },
+      [
+        item,
+        isHtmlPreviewForItem,
+        archiveDoc,
+        visibleArchiveTurns,
+        collapsedTurns,
+        scrollToElementInPreview,
+        speakFromOffset,
+      ]
+    );
+
+    const handlePlayFromArchiveTurn = useCallback(
+      (turnId: string) => {
+        startPlaybackFromTocTarget(
+          turnId,
+          `[data-archive-turn-id="${turnId}"]`,
+          turnId
+        );
+      },
+      [startPlaybackFromTocTarget]
+    );
+
+    const handlePlayFromMarkdownHeading = useCallback(
+      (heading: MarkdownHeadingItem) => {
+        startPlaybackFromTocTarget(
+          heading.id,
+          `[data-md-heading-line="${heading.lineIndex}"]`
+        );
+      },
+      [startPlaybackFromTocTarget]
     );
 
     useLayoutEffect(() => {
@@ -2114,23 +2511,51 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         void togglePauseSpeech();
         return;
       }
-      let readable = '';
-      if (!isHtmlPreview && previewContentRef.current) {
-        try {
-          if (isAiArchive) {
-            readable = collectReadableDomText(previewContentRef.current).fullText;
-          } else {
-            const fullRange = document.createRange();
-            fullRange.selectNodeContents(previewContentRef.current);
-            readable = fullRange.toString();
-          }
-        } catch {
-          readable = '';
+
+      if (activeTocId && !isHtmlPreview) {
+        if (
+          archiveDoc &&
+          visibleArchiveTurns.some((t) => t.id === activeTocId)
+        ) {
+          handlePlayFromArchiveTurn(activeTocId);
+          return;
+        }
+        const activeHeading = markdownHeadings.find(
+          (h) => h.id === activeTocId
+        );
+        if (activeHeading) {
+          handlePlayFromMarkdownHeading(activeHeading);
+          return;
         }
       }
-      if (!readable.trim()) {
-        readable = buildReadableTextFromItem(item.body, item.extension);
+
+      if (!isHtmlPreview && previewContentRef.current) {
+        try {
+          const { fullText, spans } = collectReadableDomSegments(
+            previewContentRef.current
+          );
+          if (fullText.trim()) {
+            void speakFromOffset(0, fullText, spans);
+            return;
+          }
+        } catch {
+          // Fall through to body fallback
+        }
       }
+
+      if (archiveDoc) {
+        const turnsToUse =
+          visibleArchiveTurns.length > 0
+            ? visibleArchiveTurns
+            : archiveDoc.turns;
+        const { fullText, spans } = buildArchiveReadableFromTurns(turnsToUse);
+        if (fullText.trim()) {
+          void speakFromOffset(0, fullText, spans);
+          return;
+        }
+      }
+
+      const readable = buildReadableTextFromItem(item.body, item.extension);
       if (!readable.trim()) return;
       void speakFromOffset(0, readable);
     };
@@ -2185,30 +2610,17 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       if (!startNode || !container.contains(startNode)) return;
 
       try {
-        if (isAiArchive) {
-          const { fullText, clickOffset } = collectReadableDomText(
-            container,
-            startNode,
-            startOffset
-          );
-          if (clickOffset < 0 || fullText.slice(clickOffset).trim().length === 0) {
-            return;
-          }
-          void speakFromOffset(clickOffset, fullText);
+        const { fullText, spans, targetOffset } = collectReadableDomSegments(
+          container,
+          { kind: 'caret', node: startNode, offset: startOffset }
+        );
+        if (
+          targetOffset < 0 ||
+          fullText.slice(targetOffset).trim().length === 0
+        ) {
           return;
         }
-
-        const fullRange = document.createRange();
-        fullRange.selectNodeContents(container);
-        const fullText = fullRange.toString();
-
-        const preRange = document.createRange();
-        preRange.setStart(container, 0);
-        preRange.setEnd(startNode, startOffset);
-        const clickOffset = preRange.toString().length;
-
-        if (fullText.slice(clickOffset).trim().length === 0) return;
-        void speakFromOffset(clickOffset, fullText);
+        void speakFromOffset(targetOffset, fullText, spans);
       } catch {
         const readable = buildReadableTextFromItem(item.body, item.extension);
         if (readable) {
@@ -2305,6 +2717,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                     ? dict.speechPauseTitle
                     : speechState === 'paused'
                     ? dict.speechResumeTitle
+                    : activeTocId
+                    ? dict.speechPlayFromTocTitle
                     : dict.speechPlayTitle
                 }
                 className={`flex h-full items-center gap-1 px-2 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-35 ${
@@ -3214,14 +3628,23 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           turns={visibleArchiveTurns}
                           headings={markdownHeadings}
                           activeId={activeTocId}
+                          speechState={speechState}
+                          showReadButtons={Boolean(settings.tocShowReadButtons)}
                           whiteboardMode={isWhiteboard}
                           dict={dict}
                           onChangeSide={handleChangeTocSide}
                           onChangeFontSize={(size) =>
                             onUpdateSettings({ tocFontSize: size })
                           }
+                          onToggleReadButtons={() =>
+                            onUpdateSettings({
+                              tocShowReadButtons: !settings.tocShowReadButtons,
+                            })
+                          }
                           onSelectTurn={handleSelectArchiveTurn}
                           onSelectHeading={handleSelectMarkdownHeading}
+                          onPlayFromTurn={handlePlayFromArchiveTurn}
+                          onPlayFromHeading={handlePlayFromMarkdownHeading}
                           onClose={handleCloseToc}
                         />
                         <div
@@ -3404,14 +3827,23 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           turns={visibleArchiveTurns}
                           headings={markdownHeadings}
                           activeId={activeTocId}
+                          speechState={speechState}
+                          showReadButtons={Boolean(settings.tocShowReadButtons)}
                           whiteboardMode={isWhiteboard}
                           dict={dict}
                           onChangeSide={handleChangeTocSide}
                           onChangeFontSize={(size) =>
                             onUpdateSettings({ tocFontSize: size })
                           }
+                          onToggleReadButtons={() =>
+                            onUpdateSettings({
+                              tocShowReadButtons: !settings.tocShowReadButtons,
+                            })
+                          }
                           onSelectTurn={handleSelectArchiveTurn}
                           onSelectHeading={handleSelectMarkdownHeading}
+                          onPlayFromTurn={handlePlayFromArchiveTurn}
+                          onPlayFromHeading={handlePlayFromMarkdownHeading}
                           onClose={handleCloseToc}
                         />
                       </>

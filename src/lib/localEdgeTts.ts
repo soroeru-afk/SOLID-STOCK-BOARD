@@ -41,6 +41,24 @@ export interface PlayLocalEdgeTtsOptions {
   onError?: (error: Error) => void;
 }
 
+export interface LocalEdgeTtsSegmentInput {
+  text: string;
+  voiceId: string;
+  speed: number;
+  pitch: number;
+  volume: number;
+  baseOffset?: number;
+}
+
+export interface PlayLocalEdgeTtsSegmentsOptions {
+  segments: LocalEdgeTtsSegmentInput[];
+  resolveVolume?: (voiceId: string, fallbackVolume: number) => number;
+  onChunkStart?: (startOffset: number, endOffset: number, voiceId: string) => void;
+  onChunkEnd?: (endOffset: number) => void;
+  onComplete?: () => void;
+  onError?: (error: Error) => void;
+}
+
 export const LOCAL_EDGE_VOICE_OPTIONS: TtsVoiceOption[] = [
   {
     id: 'local:ja-JP-NanamiNeural',
@@ -73,7 +91,7 @@ export function getVoicePreset(voiceId: string, label?: string): VoiceParameters
     return { rate: 1.25, pitch: 1.2, volume: 0.8 };
   }
   if (voiceId === 'local:ja-JP-KeitaNeural') {
-    return { rate: 1.15, pitch: 0.5, volume: 1.0 };
+    return { rate: 1.15, pitch: 0.75, volume: 1.0 };
   }
   const combined = `${voiceId} ${label ?? ''}`;
   if (/ichiro|一郎/i.test(combined)) {
@@ -591,19 +609,50 @@ function playDecodedBuffer(
   });
 }
 
-export async function playLocalEdgeTtsQueue(
-  options: PlayLocalEdgeTtsOptions
+interface PreparedEdgeTtsChunk {
+  text: string;
+  voiceId: string;
+  voiceName: string;
+  rateStr: string;
+  pitchStr: string;
+  volume: number;
+  absStart: number;
+  absEnd: number;
+}
+
+export async function playLocalEdgeTtsSegments(
+  options: PlayLocalEdgeTtsSegmentsOptions
 ): Promise<void> {
   stopLocalEdgeTts();
 
-  const chunks = splitTextChunksWithOffsets(options.text);
-  if (chunks.length === 0) {
+  const queue: PreparedEdgeTtsChunk[] = [];
+  for (const seg of options.segments) {
+    if (!seg.text || !seg.text.trim()) continue;
+    const baseOffset = seg.baseOffset ?? 0;
+    const voiceName = extractEdgeVoiceName(seg.voiceId);
+    const rateStr = formatEdgeTtsRate(seg.speed);
+    const pitchStr = formatEdgeTtsPitch(seg.pitch);
+    const pieces = splitTextChunksWithOffsets(seg.text);
+    for (const ch of pieces) {
+      queue.push({
+        text: ch.text,
+        voiceId: seg.voiceId,
+        voiceName,
+        rateStr,
+        pitchStr,
+        volume: seg.volume,
+        absStart: baseOffset + ch.startOffset,
+        absEnd: baseOffset + ch.endOffset,
+      });
+    }
+  }
+
+  if (queue.length === 0) {
     options.onComplete?.();
     return;
   }
 
   const sessionId = currentSessionId;
-  const baseOffset = options.baseOffset ?? 0;
   const controller = new AbortController();
   activeAbortController = controller;
 
@@ -615,45 +664,43 @@ export async function playLocalEdgeTtsQueue(
       // Continue safely
     }
   }
-  updateLocalEdgeTtsVolume(options.volume);
+  const initialVol = options.resolveVolume
+    ? options.resolveVolume(queue[0].voiceId, queue[0].volume)
+    : queue[0].volume;
+  updateLocalEdgeTtsVolume(initialVol);
 
   if (sessionId !== currentSessionId) return;
 
   notifyPauseState(false);
   notifyPlayingState(true);
 
-  const voiceName = extractEdgeVoiceName(options.voiceId);
-  const rateStr = formatEdgeTtsRate(options.speed);
-  const pitchStr = formatEdgeTtsPitch(options.pitch);
-
   let nextBufferPromise: Promise<AudioBuffer> | null = fetchAndDecodeChunk(
-    chunks[0].text,
-    voiceName,
-    rateStr,
-    pitchStr,
+    queue[0].text,
+    queue[0].voiceName,
+    queue[0].rateStr,
+    queue[0].pitchStr,
     ctx,
     controller.signal
   );
 
   try {
-    for (let i = 0; i < chunks.length; i++) {
+    for (let i = 0; i < queue.length; i++) {
       if (sessionId !== currentSessionId) return;
 
       const stillActiveBeforeFetch = await waitIfPaused(sessionId);
       if (!stillActiveBeforeFetch) return;
 
       const currentPromise = nextBufferPromise!;
-      // Prefetch chunks[i + 1] in parallel while chunks[i] is decoded/played
-      if (i + 1 < chunks.length) {
+      if (i + 1 < queue.length) {
+        const nxt = queue[i + 1];
         nextBufferPromise = fetchAndDecodeChunk(
-          chunks[i + 1].text,
-          voiceName,
-          rateStr,
-          pitchStr,
+          nxt.text,
+          nxt.voiceName,
+          nxt.rateStr,
+          nxt.pitchStr,
           ctx,
           controller.signal
         );
-        // Prevent unhandled rejection if session cancels early
         nextBufferPromise.catch(() => undefined);
       } else {
         nextBufferPromise = null;
@@ -665,16 +712,18 @@ export async function playLocalEdgeTtsQueue(
       const stillActiveBeforePlay = await waitIfPaused(sessionId);
       if (!stillActiveBeforePlay) return;
 
-      const chunk = chunks[i];
-      options.onChunkStart?.(
-        baseOffset + chunk.startOffset,
-        baseOffset + chunk.endOffset
-      );
+      const chunk = queue[i];
+      const liveVol = options.resolveVolume
+        ? options.resolveVolume(chunk.voiceId, chunk.volume)
+        : chunk.volume;
+      updateLocalEdgeTtsVolume(liveVol);
+
+      options.onChunkStart?.(chunk.absStart, chunk.absEnd, chunk.voiceId);
 
       await playDecodedBuffer(audioBuffer, ctx, gain, sessionId);
       if (sessionId !== currentSessionId) return;
 
-      options.onChunkEnd?.(baseOffset + chunk.endOffset);
+      options.onChunkEnd?.(chunk.absEnd);
     }
 
     if (sessionId === currentSessionId) {
@@ -687,13 +736,33 @@ export async function playLocalEdgeTtsQueue(
     }
   } catch (err) {
     if (sessionId !== currentSessionId) return;
-    if (
-      err instanceof DOMException &&
-      err.name === 'AbortError'
-    ) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
       return;
     }
     stopLocalEdgeTts();
     options.onError?.(err instanceof Error ? err : new Error(String(err)));
   }
+}
+
+export async function playLocalEdgeTtsQueue(
+  options: PlayLocalEdgeTtsOptions
+): Promise<void> {
+  return playLocalEdgeTtsSegments({
+    segments: [
+      {
+        text: options.text,
+        voiceId: options.voiceId,
+        speed: options.speed,
+        pitch: options.pitch,
+        volume: options.volume,
+        baseOffset: options.baseOffset,
+      },
+    ],
+    onChunkStart: options.onChunkStart
+      ? (startOffset, endOffset) => options.onChunkStart?.(startOffset, endOffset)
+      : undefined,
+    onChunkEnd: options.onChunkEnd,
+    onComplete: options.onComplete,
+    onError: options.onError,
+  });
 }

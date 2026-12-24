@@ -431,10 +431,12 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
 
   const renderCategoryNode = (
     node: CategoryTreeNode,
-    siblingsHaveChildren: boolean
+    siblingsHaveChildren: boolean,
+    isLastInBranch = false
   ): React.ReactNode => {
     const cat = node.entry;
     const hasChildren = node.children.length > 0;
+    const isChildBranch = node.depth > 0;
     const isSelected = cat.name === selectedCategory;
     const isChecked = checkedSet.has(cat.name);
     const isConfirming = confirmDelete === cat.name;
@@ -451,6 +453,12 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     const childSiblingsHaveChildren = node.children.some(
       (c) => c.children.length > 0
     );
+    const sortedTreeItems =
+      isExpanded && catViewMode === 'tree'
+        ? sortItemsList(itemsByCategory[cat.name] ?? [], sortOption, cat.name)
+        : [];
+    const hasTreeContentBelow =
+      catViewMode === 'tree' && (sortedTreeItems.length > 0 || !hasChildren);
 
     return (
       <li
@@ -549,8 +557,16 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
           setDraggingCategory(null);
           setDropIndicator(null);
         }}
-        className={`relative ${isDraggingSelf ? 'opacity-45' : ''}`}
+        className={`relative ${isChildBranch ? 'pl-3.5 pt-0.5' : ''} ${
+          isDraggingSelf ? 'opacity-45' : ''
+        }`}
       >
+        {isChildBranch && !isLastInBranch && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--border-strong)]"
+          />
+        )}
         {dropPos === 'before' && (
           <div className="pointer-events-none absolute -top-0.5 left-0 right-0 z-10 h-0.5 bg-[var(--accent)]" />
         )}
@@ -558,8 +574,23 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
           <div className="pointer-events-none absolute -bottom-0.5 left-0 right-0 z-10 h-0.5 bg-[var(--accent)]" />
         )}
 
-        <div
-          role={!isEditing && !isConfirming ? 'button' : undefined}
+        <div className="relative">
+          {isChildBranch && (
+            <>
+              {isLastInBranch && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -left-3.5 top-0 h-1/2 w-px bg-[var(--border-strong)]"
+                />
+              )}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--border-strong)]"
+              />
+            </>
+          )}
+          <div
+            role={!isEditing && !isConfirming ? 'button' : undefined}
           tabIndex={!disabled && !isEditing && !isConfirming ? 0 : undefined}
           onClick={(e) => {
             if (disabled || isEditing || isConfirming) return;
@@ -817,15 +848,30 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
             </div>
           )}
         </div>
+        </div>
 
         {(isCreatingSubHere ||
           (isExpanded && (hasChildren || catViewMode === 'tree'))) && (
           <ul
             onClick={(e) => e.stopPropagation()}
-            className="ml-4 mt-0.5 space-y-0.5 border-l border-[var(--border-main)] pl-1.5"
+            className="ml-[30px]"
           >
             {isCreatingSubHere && (
-              <li className="py-1">
+              <li className="relative pl-3.5 py-1">
+                {(hasChildren || (isExpanded && hasTreeContentBelow)) && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--border-strong)]"
+                  />
+                )}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-0 h-5 w-px bg-[var(--border-strong)]"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-5 h-px w-3 bg-[var(--border-strong)]"
+                />
                 <form
                   onSubmit={(e) => void handleSubcategorySubmit(e, cat.name)}
                   className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5"
@@ -874,28 +920,37 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
 
             {isExpanded &&
               hasChildren &&
-              node.children.map((child) =>
-                renderCategoryNode(child, childSiblingsHaveChildren)
+              node.children.map((child, childIdx) =>
+                renderCategoryNode(
+                  child,
+                  childSiblingsHaveChildren,
+                  childIdx === node.children.length - 1 && !hasTreeContentBelow
+                )
               )}
 
             {isExpanded &&
               catViewMode === 'tree' &&
               (() => {
-                const rawCatItems = itemsByCategory[cat.name] ?? [];
-                const sortedCatItems = sortItemsList(
-                  rawCatItems,
-                  sortOption,
-                  cat.name
-                );
-                if (sortedCatItems.length === 0) {
+                if (sortedTreeItems.length === 0) {
                   if (hasChildren) return null;
                   return (
-                    <li className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
-                      {dict.noItemsInCat}
+                    <li className="relative pl-3.5 pt-0.5">
+                      <div className="relative px-2 py-1 text-[11px] text-[var(--text-muted)]">
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -left-3.5 top-0 h-1/2 w-px bg-[var(--border-strong)]"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--border-strong)]"
+                        />
+                        {dict.noItemsInCat}
+                      </div>
                     </li>
                   );
                 }
-                return sortedCatItems.map((item) => {
+                return sortedTreeItems.map((item, itemIdx) => {
+                  const isLastItem = itemIdx === sortedTreeItems.length - 1;
                   const itemActive = item.id === selectedItemId;
                   const itemMark = getItemMark(item);
                   const markStyle = itemMark
@@ -905,50 +960,68 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                   const isMatch =
                     !applyTreeSearch || itemMatchesSearch(item, searchQuery);
                   return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        disabled={disabled || selectMode}
-                        onClick={() => void onSelectItemFromTree(cat.name, item)}
-                        title={item.title}
-                        className={`flex w-full items-center gap-1.5 border px-1.5 py-1 text-left transition-colors disabled:cursor-default disabled:opacity-60 ${
-                          itemActive
-                            ? 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
-                            : isMatch
-                            ? 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                            : 'border-transparent text-[var(--text-muted)] opacity-45 hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <FileText
-                          className={`h-3 w-3 shrink-0 ${
-                            itemActive
-                              ? 'text-[var(--accent)]'
-                              : 'text-[var(--text-muted)]'
-                          }`}
+                    <li key={item.id} className="relative pl-3.5 pt-0.5">
+                      {!isLastItem && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--border-strong)]"
                         />
-                        {itemMark && markStyle && (
+                      )}
+                      <div className="relative">
+                        {isLastItem && (
                           <span
-                            title={getMarkLabel(itemMark, settings.lang)}
-                            className="shrink-0"
-                          >
-                            <MarkIcon
-                              id={itemMark}
-                              className="h-3 w-3"
-                              color={markStyle.color}
-                            />
-                          </span>
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -left-3.5 top-0 h-1/2 w-px bg-[var(--border-strong)]"
+                          />
                         )}
                         <span
-                          style={{ fontSize: `${itemTitleFontSize}px` }}
-                          className="min-w-0 flex-1 truncate"
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--border-strong)]"
+                        />
+                        <button
+                          type="button"
+                          disabled={disabled || selectMode}
+                          onClick={() => void onSelectItemFromTree(cat.name, item)}
+                          title={item.title}
+                          className={`flex w-full items-center gap-1.5 border px-1.5 py-1 text-left transition-colors disabled:cursor-default disabled:opacity-60 ${
+                            itemActive
+                              ? 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
+                              : isMatch
+                              ? 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                              : 'border-transparent text-[var(--text-muted)] opacity-45 hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                          }`}
                         >
-                          {renderHighlightedText(
-                            item.title,
-                            applyTreeSearch ? searchQuery : '',
-                            false
+                          <FileText
+                            className={`h-3 w-3 shrink-0 ${
+                              itemActive
+                                ? 'text-[var(--accent)]'
+                                : 'text-[var(--text-muted)]'
+                            }`}
+                          />
+                          {itemMark && markStyle && (
+                            <span
+                              title={getMarkLabel(itemMark, settings.lang)}
+                              className="shrink-0"
+                            >
+                              <MarkIcon
+                                id={itemMark}
+                                className="h-3 w-3"
+                                color={markStyle.color}
+                              />
+                            </span>
                           )}
-                        </span>
-                      </button>
+                          <span
+                            style={{ fontSize: `${itemTitleFontSize}px` }}
+                            className="min-w-0 flex-1 truncate"
+                          >
+                            {renderHighlightedText(
+                              item.title,
+                              applyTreeSearch ? searchQuery : '',
+                              false
+                            )}
+                          </span>
+                        </button>
+                      </div>
                     </li>
                   );
                 });

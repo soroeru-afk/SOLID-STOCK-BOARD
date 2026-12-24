@@ -985,6 +985,7 @@ export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
                 {/* User Message */}
                 {(turn.userBlocks.length > 0 || turn.userText) && (
                   <section
+                    data-tts-role="user"
                     className={`p-4 ${
                       whiteboardMode
                         ? 'bg-[#F8FAFC] border-b border-[#E2E8F0]'
@@ -1031,6 +1032,7 @@ export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
                 {/* AI Response */}
                 {(turn.aiBlocks.length > 0 || turn.aiText) && (
                   <section
+                    data-tts-role="ai"
                     className={`p-4 ${
                       whiteboardMode ? 'bg-white' : 'bg-[var(--bg-preview)]'
                     }`}

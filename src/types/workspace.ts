@@ -52,6 +52,7 @@ export interface EditorSettings {
   itemTitleFontSize?: number;
   tocFontSize?: number;
   tocWidth?: number;
+  tocShowReadButtons?: boolean;
   writingDirection?: WritingDirection;
   showControlPanel: boolean;
   markColors?: Partial<Record<MarkId, string>>;
@@ -59,6 +60,9 @@ export interface EditorSettings {
   monoMarkColor?: string;
   monoMarkColorsByTheme?: Partial<Record<AppTheme, string>>;
   speechVoice?: string;
+  archiveDualVoice?: boolean;
+  archiveUserVoice?: string;
+  archiveAiVoice?: string;
   voiceRates?: Record<string, number>;
   voicePitches?: Record<string, number>;
   voiceVolumes?: Record<string, number>;

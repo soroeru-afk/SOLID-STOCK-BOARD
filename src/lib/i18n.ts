@@ -288,6 +288,19 @@ export interface UiDictionary {
   speechStopTitle: string;
   speechVoiceSelectAria: string;
   speechLocalUnreachableNotice: string;
+  speechPlayFromTocTitle: string;
+  audioDualVoiceSectionLabel: string;
+  audioDualVoiceToggleTitle: string;
+  audioDualVoiceOn: string;
+  audioDualVoiceOff: string;
+  audioUserVoiceLabel: string;
+  audioAiVoiceLabel: string;
+  audioVoiceUseDefault: string;
+  audioSwapRoleVoicesTitle: string;
+  audioDualVoiceHint: string;
+  audioTestDualPlay: string;
+  speechUserSampleText: string;
+  speechAiSampleText: string;
 
   // Marks & Pins
   markBtn: string;
@@ -384,6 +397,8 @@ export interface UiDictionary {
   archiveNoMatchingTurns: string;
   archiveTurnPrefix: string;
   archiveToggleTurnTitle: string;
+  tocPlayFromHereTitle: string;
+  tocToggleReadButtonsTitle: string;
 }
 
 const JA: UiDictionary = {
@@ -673,6 +688,19 @@ const JA: UiDictionary = {
   speechStopTitle: '読み上げを停止',
   speechVoiceSelectAria: '読み上げボイスを選択',
   speechLocalUnreachableNotice: 'LOCAL EDGE-TTS (127.0.0.1:5055) に接続できません',
+  speechPlayFromTocTitle: '選択中の目次項目から読み上げ（Spaceで一時停止）',
+  audioDualVoiceSectionLabel: 'アーカイブ役割別ボイス',
+  audioDualVoiceToggleTitle: '自分の書き込みとAIの回答で声を変えて読み上げ',
+  audioDualVoiceOn: 'ON',
+  audioDualVoiceOff: 'OFF',
+  audioUserVoiceLabel: '自分の書き込み',
+  audioAiVoiceLabel: 'AIの回答',
+  audioVoiceUseDefault: '通常ボイス（共通）',
+  audioSwapRoleVoicesTitle: '自分の書き込みとAIの回答のボイスを入れ替え',
+  audioDualVoiceHint: '各ボイスの速度・音量・音程は上の読み上げボイス選択から個別に調整できます。',
+  audioTestDualPlay: '役割ボイスで対話テスト',
+  speechUserSampleText: '自分の書き込みの音声です。',
+  speechAiSampleText: 'AIの回答の音声です。設定した別の声で読み上げます。',
 
   markBtn: 'マーク',
   markCurrentPrefix: '現在',
@@ -764,6 +792,8 @@ const JA: UiDictionary = {
   archiveNoMatchingTurns: '絞り込み条件に一致するターンがありません。',
   archiveTurnPrefix: 'TURN',
   archiveToggleTurnTitle: 'このターンを折りたたむ / 展開する',
+  tocPlayFromHereTitle: 'この項目から読み上げを開始',
+  tocToggleReadButtonsTitle: '目次ごとの読み上げボタンを表示 / 非表示',
 };
 
 const EN: UiDictionary = {
@@ -1053,6 +1083,19 @@ const EN: UiDictionary = {
   speechStopTitle: 'Stop reading',
   speechVoiceSelectAria: 'Select speech voice',
   speechLocalUnreachableNotice: 'LOCAL EDGE-TTS (127.0.0.1:5055) UNREACHABLE',
+  speechPlayFromTocTitle: 'Read aloud from selected outline item (Space to pause)',
+  audioDualVoiceSectionLabel: 'ARCHIVE ROLE VOICES',
+  audioDualVoiceToggleTitle: 'Use separate voices for My Prompt and AI Response',
+  audioDualVoiceOn: 'ON',
+  audioDualVoiceOff: 'OFF',
+  audioUserVoiceLabel: 'My Prompt',
+  audioAiVoiceLabel: 'AI Response',
+  audioVoiceUseDefault: 'Default Voice',
+  audioSwapRoleVoicesTitle: 'Swap user and AI voices',
+  audioDualVoiceHint: 'Adjust speed, volume, and pitch per voice in the selector above.',
+  audioTestDualPlay: 'TEST ROLE DIALOGUE',
+  speechUserSampleText: 'This is the voice for your prompt.',
+  speechAiSampleText: 'This is the AI response voice.',
 
   markBtn: 'MARK',
   markCurrentPrefix: 'Current',
@@ -1144,6 +1187,8 @@ const EN: UiDictionary = {
   archiveNoMatchingTurns: 'No turns match the filter.',
   archiveTurnPrefix: 'TURN',
   archiveToggleTurnTitle: 'Collapse / Expand turn',
+  tocPlayFromHereTitle: 'Read aloud from this item',
+  tocToggleReadButtonsTitle: 'Show / Hide read-aloud buttons in outline',
 };
 
 export function getDict(lang: AppLanguage): UiDictionary {

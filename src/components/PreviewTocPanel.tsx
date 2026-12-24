@@ -1,5 +1,5 @@
 import React from 'react';
-import { ListTree, Minus, Plus, X } from 'lucide-react';
+import { ListTree, Minus, Plus, Volume2, X } from 'lucide-react';
 import {
   AiSearchArchiveTurn,
   MarkdownHeadingItem,
@@ -14,12 +14,17 @@ interface PreviewTocPanelProps {
   turns?: AiSearchArchiveTurn[];
   headings?: MarkdownHeadingItem[];
   activeId: string | null;
+  speechState?: 'idle' | 'playing' | 'paused';
+  showReadButtons: boolean;
   whiteboardMode: boolean;
   dict: UiDictionary;
   onChangeSide: (side: 'left' | 'right') => void;
   onChangeFontSize: (size: number) => void;
+  onToggleReadButtons: () => void;
   onSelectTurn: (turnId: string) => void;
   onSelectHeading: (heading: MarkdownHeadingItem) => void;
+  onPlayFromTurn?: (turnId: string) => void;
+  onPlayFromHeading?: (heading: MarkdownHeadingItem) => void;
   onClose: () => void;
 }
 
@@ -37,12 +42,17 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
   turns = [],
   headings = [],
   activeId,
+  speechState = 'idle',
+  showReadButtons,
   whiteboardMode,
   dict,
   onChangeSide,
   onChangeFontSize,
+  onToggleReadButtons,
   onSelectTurn,
   onSelectHeading,
+  onPlayFromTurn,
+  onPlayFromHeading,
   onClose,
 }) => {
   const count =
@@ -148,9 +158,9 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
         </div>
       </div>
 
-      {/* Fixed Font Size Stepper Bar */}
+      {/* Fixed Font Size Stepper + Read-Button Toggle Bar */}
       <div
-        className={`flex h-7 shrink-0 items-center justify-between gap-2 border-b px-2.5 ${
+        className={`flex h-7 shrink-0 items-center justify-between gap-1.5 border-b px-2.5 ${
           whiteboardMode
             ? 'border-[#CBD5E1] bg-white'
             : 'border-[var(--border-main)] bg-[var(--bg-surface)]'
@@ -163,53 +173,72 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
         >
           {dict.tocFontSizeLabel}
         </span>
-        <div
-          className={`flex h-5 shrink-0 items-center border ${
-            whiteboardMode
-              ? 'border-[#CBD5E1] bg-[#F8FAFC]'
-              : 'border-[var(--border-main)] bg-[var(--bg-input)]'
-          }`}
-        >
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            className={`flex h-5 shrink-0 items-center border ${
+              whiteboardMode
+                ? 'border-[#CBD5E1] bg-[#F8FAFC]'
+                : 'border-[var(--border-main)] bg-[var(--bg-input)]'
+            }`}
+          >
+            <button
+              type="button"
+              disabled={clampedFontSize <= MIN_TOC_FONT_SIZE}
+              onClick={() =>
+                onChangeFontSize(Math.max(MIN_TOC_FONT_SIZE, clampedFontSize - 1))
+              }
+              title={dict.tocFontSizeDecreaseTitle}
+              aria-label={dict.tocFontSizeDecreaseTitle}
+              className={`flex h-full w-5 items-center justify-center transition-colors disabled:opacity-35 ${
+                whiteboardMode
+                  ? 'text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Minus className="h-2.5 w-2.5" />
+            </button>
+            <span
+              className={`border-x px-1.5 font-mono-tabular text-[10px] font-semibold ${
+                whiteboardMode
+                  ? 'border-[#CBD5E1] text-[#0F172A]'
+                  : 'border-[var(--border-main)] text-[var(--text-primary)]'
+              }`}
+            >
+              {clampedFontSize}PX
+            </span>
+            <button
+              type="button"
+              disabled={clampedFontSize >= MAX_TOC_FONT_SIZE}
+              onClick={() =>
+                onChangeFontSize(Math.min(MAX_TOC_FONT_SIZE, clampedFontSize + 1))
+              }
+              title={dict.tocFontSizeIncreaseTitle}
+              aria-label={dict.tocFontSizeIncreaseTitle}
+              className={`flex h-full w-5 items-center justify-center transition-colors disabled:opacity-35 ${
+                whiteboardMode
+                  ? 'text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Plus className="h-2.5 w-2.5" />
+            </button>
+          </div>
+
           <button
             type="button"
-            disabled={clampedFontSize <= MIN_TOC_FONT_SIZE}
-            onClick={() =>
-              onChangeFontSize(Math.max(MIN_TOC_FONT_SIZE, clampedFontSize - 1))
-            }
-            title={dict.tocFontSizeDecreaseTitle}
-            aria-label={dict.tocFontSizeDecreaseTitle}
-            className={`flex h-full w-5 items-center justify-center transition-colors disabled:opacity-35 ${
-              whiteboardMode
-                ? 'text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+            onClick={onToggleReadButtons}
+            title={dict.tocToggleReadButtonsTitle}
+            aria-label={dict.tocToggleReadButtonsTitle}
+            aria-pressed={showReadButtons}
+            className={`flex h-5 w-6 shrink-0 items-center justify-center border transition-colors ${
+              showReadButtons
+                ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                : whiteboardMode
+                ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A]'
+                : 'border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Minus className="h-2.5 w-2.5" />
-          </button>
-          <span
-            className={`border-x px-1.5 font-mono-tabular text-[10px] font-semibold ${
-              whiteboardMode
-                ? 'border-[#CBD5E1] text-[#0F172A]'
-                : 'border-[var(--border-main)] text-[var(--text-primary)]'
-            }`}
-          >
-            {clampedFontSize}PX
-          </span>
-          <button
-            type="button"
-            disabled={clampedFontSize >= MAX_TOC_FONT_SIZE}
-            onClick={() =>
-              onChangeFontSize(Math.min(MAX_TOC_FONT_SIZE, clampedFontSize + 1))
-            }
-            title={dict.tocFontSizeIncreaseTitle}
-            aria-label={dict.tocFontSizeIncreaseTitle}
-            className={`flex h-full w-5 items-center justify-center transition-colors disabled:opacity-35 ${
-              whiteboardMode
-                ? 'text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Plus className="h-2.5 w-2.5" />
+            <Volume2 className="h-3 w-3 shrink-0" />
           </button>
         </div>
       </div>
@@ -241,31 +270,61 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
 
                 return (
                   <li key={turn.id}>
-                    <button
-                      type="button"
-                      onClick={() => onSelectTurn(turn.id)}
-                      title={snippet || `${dict.archiveTurnPrefix} ${turn.turnNumber}`}
-                      style={{ fontSize: `${clampedFontSize}px` }}
-                      className={`flex w-full items-start gap-1.5 border px-2 py-1.5 text-left leading-snug transition-colors ${
+                    <div
+                      className={`group flex w-full items-stretch border transition-colors ${
                         isActive
                           ? whiteboardMode
-                            ? 'border-[#CBD5E1] border-l-2 border-l-[var(--accent)] bg-white font-semibold text-[#0F172A]'
-                            : 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
+                            ? 'border-[#CBD5E1] border-l-2 border-l-[var(--accent)] bg-white text-[#0F172A]'
+                            : 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                           : whiteboardMode
                           ? 'border-transparent text-[#334155] hover:border-[#E2E8F0] hover:bg-white hover:text-[#0F172A]'
                           : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <span
-                        style={{ fontSize: `${badgeFontSize}px` }}
-                        className="shrink-0 font-mono-tabular font-bold text-[var(--accent)] mt-0.5"
+                      <button
+                        type="button"
+                        onClick={() => onSelectTurn(turn.id)}
+                        title={snippet || `${dict.archiveTurnPrefix} ${turn.turnNumber}`}
+                        style={{ fontSize: `${clampedFontSize}px` }}
+                        className={`flex min-w-0 flex-1 items-start gap-1.5 px-2 py-1.5 text-left leading-snug ${
+                          isActive ? 'font-semibold' : ''
+                        }`}
                       >
-                        #{turn.turnNumber}
-                      </span>
-                      <span className="min-w-0 flex-1 break-words line-clamp-2">
-                        {displayText}
-                      </span>
-                    </button>
+                        <span
+                          style={{ fontSize: `${badgeFontSize}px` }}
+                          className="shrink-0 font-mono-tabular font-bold text-[var(--accent)] mt-0.5"
+                        >
+                          #{turn.turnNumber}
+                        </span>
+                        <span className="min-w-0 flex-1 break-words line-clamp-2">
+                          {displayText}
+                        </span>
+                      </button>
+                      {showReadButtons && onPlayFromTurn && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPlayFromTurn(turn.id);
+                          }}
+                          title={dict.tocPlayFromHereTitle}
+                          aria-label={dict.tocPlayFromHereTitle}
+                          className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
+                            whiteboardMode
+                              ? 'border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface)]'
+                          } ${
+                            isActive && speechState !== 'idle'
+                              ? 'text-[var(--accent)]'
+                              : whiteboardMode
+                              ? 'text-[#64748B] hover:text-[var(--accent)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--accent)]'
+                          }`}
+                        >
+                          <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}
@@ -294,12 +353,8 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
 
                 return (
                   <li key={h.id}>
-                    <button
-                      type="button"
-                      onClick={() => onSelectHeading(h)}
-                      title={h.text}
-                      style={{ fontSize: `${clampedFontSize}px` }}
-                      className={`flex w-full items-start gap-1.5 border py-1.5 pr-2 text-left leading-snug transition-colors ${indentCls} ${
+                    <div
+                      className={`group flex w-full items-stretch border transition-colors ${
                         isActive
                           ? whiteboardMode
                             ? 'border-[#CBD5E1] border-l-2 border-l-[var(--accent)] bg-white text-[#0F172A]'
@@ -309,18 +364,50 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
                           : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <span
-                        style={{ fontSize: `${headingTagSize}px` }}
-                        className={`shrink-0 font-mono-tabular mt-0.5 ${
-                          whiteboardMode ? 'text-[#94A3B8]' : 'text-[var(--text-muted)]'
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => onSelectHeading(h)}
+                        title={h.text}
+                        style={{ fontSize: `${clampedFontSize}px` }}
+                        className={`flex min-w-0 flex-1 items-start gap-1.5 py-1.5 pr-2 text-left leading-snug ${indentCls}`}
                       >
-                        H{h.level}
-                      </span>
-                      <span className="min-w-0 flex-1 break-words line-clamp-2">
-                        {h.text}
-                      </span>
-                    </button>
+                        <span
+                          style={{ fontSize: `${headingTagSize}px` }}
+                          className={`shrink-0 font-mono-tabular mt-0.5 ${
+                            whiteboardMode ? 'text-[#94A3B8]' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          H{h.level}
+                        </span>
+                        <span className="min-w-0 flex-1 break-words line-clamp-2">
+                          {h.text}
+                        </span>
+                      </button>
+                      {showReadButtons && onPlayFromHeading && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPlayFromHeading(h);
+                          }}
+                          title={dict.tocPlayFromHereTitle}
+                          aria-label={dict.tocPlayFromHereTitle}
+                          className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
+                            whiteboardMode
+                              ? 'border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface)]'
+                          } ${
+                            isActive && speechState !== 'idle'
+                              ? 'text-[var(--accent)]'
+                              : whiteboardMode
+                              ? 'text-[#64748B] hover:text-[var(--accent)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--accent)]'
+                          }`}
+                        >
+                          <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}
