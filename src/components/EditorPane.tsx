@@ -102,6 +102,7 @@ import {
   isAiSearchArchiveHtml,
   MarkdownHeadingItem,
   parseAiSearchArchive,
+  stripStandaloneArchiveTimestamps,
 } from '../lib/aiSearchArchive';
 import {
   safeLocalStorageGet,
@@ -269,8 +270,8 @@ function buildArchiveReadableFromTurns(
       matchedTurnPending = true;
     }
     const parts: Array<{ role: TtsRole; text: string }> = [
-      { role: 'user', text: turn.userText.trim() },
-      { role: 'ai', text: turn.aiText.trim() },
+      { role: 'user', text: stripStandaloneArchiveTimestamps(turn.userText) },
+      { role: 'ai', text: stripStandaloneArchiveTimestamps(turn.aiText) },
     ];
     for (const part of parts) {
       if (!part.text) continue;

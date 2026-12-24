@@ -17,6 +17,8 @@ import {
   ArchiveImageItem,
   ArchiveInline,
   ArchiveListItem,
+  inlinesToPlainText,
+  isStandaloneArchiveTimestamp,
 } from '../lib/aiSearchArchive';
 import { EditorFontFamily, WritingDirection } from '../types/workspace';
 import {
@@ -415,12 +417,73 @@ function renderArchiveInlines(
   whiteboardMode: boolean,
   highlightQuery: string,
   customInkActive: boolean,
-  keyPrefix: string
+  keyPrefix: string,
+  skipStandaloneTimestamps = false
 ): React.ReactNode {
   return inlines.map((node, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (node.type) {
-      case 'text':
+      case 'text': {
+        if (skipStandaloneTimestamps) {
+          const prevNode = idx > 0 ? inlines[idx - 1] : null;
+          const nextNode = idx < inlines.length - 1 ? inlines[idx + 1] : null;
+          const boundedBefore = !prevNode || prevNode.type === 'br';
+          const boundedAfter = !nextNode || nextNode.type === 'br';
+          if (node.text.includes('\n')) {
+            const pieces = node.text.split(/(\r?\n)/);
+            const hasTimestampLine = pieces.some(
+              (part, pIdx) =>
+                pIdx % 2 === 0 && isStandaloneArchiveTimestamp(part)
+            );
+            if (hasTimestampLine) {
+              return (
+                <React.Fragment key={key}>
+                  {pieces.map((part, pIdx) => {
+                    if (pIdx % 2 === 1) {
+                      return <React.Fragment key={`${key}-nl-${pIdx}`}>{part}</React.Fragment>;
+                    }
+                    const isFirst = pIdx === 0;
+                    const isLast = pIdx === pieces.length - 1;
+                    const canIgnore =
+                      (!isFirst || boundedBefore) &&
+                      (!isLast || boundedAfter) &&
+                      isStandaloneArchiveTimestamp(part);
+                    const rendered = renderTextWithYouTubeLinks(
+                      part,
+                      whiteboardMode,
+                      highlightQuery,
+                      `${key}-ln-${pIdx}`
+                    );
+                    return canIgnore ? (
+                      <span key={`${key}-ln-${pIdx}`} data-tts-ignore="true">
+                        {rendered}
+                      </span>
+                    ) : (
+                      <React.Fragment key={`${key}-ln-${pIdx}`}>
+                        {rendered}
+                      </React.Fragment>
+                    );
+                  })}
+                </React.Fragment>
+              );
+            }
+          } else if (
+            boundedBefore &&
+            boundedAfter &&
+            isStandaloneArchiveTimestamp(node.text)
+          ) {
+            return (
+              <span key={key} data-tts-ignore="true">
+                {renderTextWithYouTubeLinks(
+                  node.text,
+                  whiteboardMode,
+                  highlightQuery,
+                  key
+                )}
+              </span>
+            );
+          }
+        }
         return (
           <React.Fragment key={key}>
             {renderTextWithYouTubeLinks(
@@ -431,6 +494,7 @@ function renderArchiveInlines(
             )}
           </React.Fragment>
         );
+      }
       case 'br':
         return <br key={key} />;
       case 'code':
@@ -623,15 +687,21 @@ const ArchiveBlocksRenderer: React.FC<{
 
           case 'paragraph': {
             const ytLinks = collectYouTubeLinksFromInlines(block.inlines);
+            const plainText = inlinesToPlainText(block.inlines).trim();
+            const isTimestampParagraph = isStandaloneArchiveTimestamp(plainText);
             return (
               <React.Fragment key={bKey}>
-                <p className={`whitespace-pre-wrap break-words ${bodyColor}`}>
+                <p
+                  data-tts-ignore={isTimestampParagraph ? 'true' : undefined}
+                  className={`whitespace-pre-wrap break-words ${bodyColor}`}
+                >
                   {renderArchiveInlines(
                     block.inlines,
                     whiteboardMode,
                     highlightQuery,
                     customInkActive,
-                    bKey
+                    bKey,
+                    !isTimestampParagraph
                   )}
                 </p>
                 {ytLinks.length > 0 && (

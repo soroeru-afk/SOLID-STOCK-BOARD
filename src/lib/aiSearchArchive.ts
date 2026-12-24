@@ -917,13 +917,90 @@ export function extractAiSearchArchivePreviewText(rawHtml: string): string {
   return stripped ? stripped.slice(0, 160) : 'AI検索アーカイブ';
 }
 
+export function isStandaloneArchiveTimestamp(raw: string): boolean {
+  const text = raw.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 48) return false;
+
+  if (
+    /^\d{4}年\d{1,2}月\d{1,2}日(?:\s*[(（][日月火水木金土](?:曜日)?[)）]|\s+[日月火水木金土](?:曜日)?)?(?:\s+(?:午前|午後)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /^\d{1,2}月\d{1,2}日(?:\s*[(（][日月火水木金土](?:曜日)?[)）]|\s+[日月火水木金土](?:曜日)?)?(?:\s+(?:午前|午後)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]+(?:午前|午後)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?Z?)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /^\d{1,2}[-/]\d{1,2}\s+(?:午前|午後)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}(?:,?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?$/i.test(
+      text
+    ) ||
+    /^\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{4}(?:,?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /^(?:(?:午前|午後|AM|PM)\s*)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /^(?:今日|昨日|Today|Yesterday)(?:\s+at)?\s+(?:午前|午後)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function stripStandaloneArchiveTimestamps(text: string): string {
+  if (!text) return '';
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !isStandaloneArchiveTimestamp(line))
+    .join('\n')
+    .trim();
+}
+
 export function extractAiSearchArchiveReadableText(rawHtml: string): string {
   const parsed = parseAiSearchArchive(rawHtml);
   if (parsed && parsed.turns.length > 0) {
     const sections: string[] = [];
     for (const turn of parsed.turns) {
-      if (turn.userText) sections.push(turn.userText);
-      if (turn.aiText) sections.push(turn.aiText);
+      const userBody = stripStandaloneArchiveTimestamps(turn.userText);
+      const aiBody = stripStandaloneArchiveTimestamps(turn.aiText);
+      if (userBody) sections.push(userBody);
+      if (aiBody) sections.push(aiBody);
     }
     return sections.join('\n\n').trim();
   }
