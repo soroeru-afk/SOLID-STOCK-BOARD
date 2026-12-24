@@ -77,13 +77,30 @@ export interface UiDictionary {
   expandAllCats: string;
   collapseAllCats: string;
   noItemsInCat: string;
+  newCategoryParentLabel: string;
+  newCategoryRootOption: string;
+  moveCategoryBtn: string;
+  moveCategoryTitle: string;
+  moveCategoryModalTitle: string;
+  moveCategorySourceLabel: string;
+  moveCategoryTargetLabel: string;
+  moveCategoryRootOption: string;
+  moveCategoryCurrentBadge: string;
+  moveCategoryCollisionBadge: string;
+  moveCategoryIntoHint: string;
+  moveCategoryDropRootHint: string;
+  dropTargetRootHint: string;
+  dropTargetCatPrefix: string;
+  dropTargetIntoBadge: string;
 
   // Item List
   unselected: string;
   sortAria: string;
   sortManual: string;
   sortUpdated: string;
+  sortUpdatedAsc: string;
   sortTitle: string;
+  sortTitleDesc: string;
   sortStatus: string;
   newFileInCatTitle: string;
   selectAllTitle: string;
@@ -463,7 +480,7 @@ const JA: UiDictionary = {
   deleteSelectedCategoriesTitle: '選択したカテゴリを削除',
   renameCategoryTitle: 'カテゴリ名を編集',
   saveCategoryNameTitle: 'カテゴリ名を保存',
-  dragCategoryTitle: 'ドラッグしてカテゴリを並び替え',
+  dragCategoryTitle: 'ドラッグして並び替え・他カテゴリへ移動',
   selectModeBtn: 'SELECT',
   selectModeTitle: '複数選択モードを切り替え',
   catViewList: 'LIST',
@@ -476,12 +493,29 @@ const JA: UiDictionary = {
   expandAllCats: 'すべて開く',
   collapseAllCats: 'すべて閉じる',
   noItemsInCat: 'メモはありません',
+  newCategoryParentLabel: '作成先（親カテゴリ）',
+  newCategoryRootOption: '最上位（ルート）',
+  moveCategoryBtn: 'MOVE',
+  moveCategoryTitle: '選択したカテゴリを別カテゴリ・最上位へ移動',
+  moveCategoryModalTitle: 'カテゴリの移動先を選択',
+  moveCategorySourceLabel: '移動対象',
+  moveCategoryTargetLabel: '移動先の親カテゴリ',
+  moveCategoryRootOption: '最上位（ルート）へ移動',
+  moveCategoryCurrentBadge: '現在地',
+  moveCategoryCollisionBadge: '同名あり',
+  moveCategoryIntoHint: 'この中へ移動',
+  moveCategoryDropRootHint: 'ここにドロップで最上位（ルート）へ移動',
+  dropTargetRootHint: '追加先: 最上位（ルート）に新規作成',
+  dropTargetCatPrefix: '追加先',
+  dropTargetIntoBadge: 'この中へ追加',
 
   unselected: '未選択',
   sortAria: '並び替え',
   sortManual: '手動順',
-  sortUpdated: '更新日時順',
-  sortTitle: 'タイトル順',
+  sortUpdated: '日付順（新）',
+  sortUpdatedAsc: '日付順（古）',
+  sortTitle: '名前順 ↑',
+  sortTitleDesc: '名前順 ↓',
   sortStatus: 'ステータス順',
   newFileInCatTitle: 'このカテゴリに新規ファイルを作成',
   selectAllTitle: 'すべて選択 / 解除',
@@ -858,7 +892,7 @@ const EN: UiDictionary = {
   deleteSelectedCategoriesTitle: 'Delete Selected Categories',
   renameCategoryTitle: 'Rename Category',
   saveCategoryNameTitle: 'Save Category Name',
-  dragCategoryTitle: 'Drag to reorder category',
+  dragCategoryTitle: 'Drag to reorder or move into another category',
   selectModeBtn: 'SELECT',
   selectModeTitle: 'Toggle multi-select mode',
   catViewList: 'LIST',
@@ -871,12 +905,29 @@ const EN: UiDictionary = {
   expandAllCats: 'EXPAND ALL',
   collapseAllCats: 'COLLAPSE ALL',
   noItemsInCat: 'No notes',
+  newCategoryParentLabel: 'Create In (Parent)',
+  newCategoryRootOption: 'Top Level (Root)',
+  moveCategoryBtn: 'MOVE',
+  moveCategoryTitle: 'Move selected category to another parent or root',
+  moveCategoryModalTitle: 'Move Category Destination',
+  moveCategorySourceLabel: 'Moving',
+  moveCategoryTargetLabel: 'Destination Parent',
+  moveCategoryRootOption: 'Move to Top Level (Root)',
+  moveCategoryCurrentBadge: 'Current',
+  moveCategoryCollisionBadge: 'Name Exists',
+  moveCategoryIntoHint: 'Move Inside',
+  moveCategoryDropRootHint: 'Drop here to move to Top Level (Root)',
+  dropTargetRootHint: 'Target: Top Level (Root)',
+  dropTargetCatPrefix: 'Target',
+  dropTargetIntoBadge: 'Add Inside',
 
   unselected: 'Unselected',
   sortAria: 'Sort items',
   sortManual: 'Manual',
-  sortUpdated: 'Updated',
-  sortTitle: 'Title',
+  sortUpdated: 'Date (New)',
+  sortUpdatedAsc: 'Date (Old)',
+  sortTitle: 'Name ↑',
+  sortTitleDesc: 'Name ↓',
   sortStatus: 'Status',
   newFileInCatTitle: 'Create new file in this category',
   selectAllTitle: 'Select All / Deselect',

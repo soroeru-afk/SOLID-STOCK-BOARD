@@ -117,10 +117,12 @@ export function sortCategoriesHierarchically(
       if (ra !== undefined && rb !== undefined) return ra - rb;
       if (ra !== undefined) return -1;
       if (rb !== undefined) return 1;
-      return getCategoryLeafName(a.name).localeCompare(
-        getCategoryLeafName(b.name),
-        'ja'
-      );
+      const leafA = getCategoryLeafName(a.name).normalize('NFKC');
+      const leafB = getCategoryLeafName(b.name).normalize('NFKC');
+      return leafA.localeCompare(leafB, 'ja', {
+        numeric: true,
+        sensitivity: 'base',
+      });
     });
 
   const result: CategoryEntry[] = [];

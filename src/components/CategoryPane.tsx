@@ -9,6 +9,7 @@ import {
   ChevronsUp,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   FolderTree,
@@ -38,6 +39,7 @@ import {
   getCategoryDepth,
   getCategoryLeafName,
   getCategoryParent,
+  isDescendantOrSelfCategory,
   sanitizeCategorySegment,
 } from '../lib/categoryPath';
 import {
@@ -71,9 +73,16 @@ interface CategoryPaneProps {
   onReorderCategory: (
     draggedName: string,
     targetName: string,
-    position: 'before' | 'after'
-  ) => void;
-  onCreateCategory: (name: string) => Promise<void>;
+    position: 'before' | 'after' | 'into'
+  ) => Promise<void> | void;
+  onCreateCategory: (
+    name: string,
+    parentCategory?: string | null
+  ) => Promise<void>;
+  onMoveCategoriesToParent: (
+    names: string[],
+    targetParent: string | null
+  ) => Promise<void>;
   onRenameCategory: (oldName: string, newName: string) => Promise<void>;
   onDeleteCategories: (names: string[]) => Promise<void>;
   onImportDroppedToCategory: (
@@ -147,6 +156,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   onMoveCategories,
   onReorderCategory,
   onCreateCategory,
+  onMoveCategoriesToParent,
   onRenameCategory,
   onDeleteCategories,
   onImportDroppedToCategory,
@@ -175,6 +185,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   >({});
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newParentCategory, setNewParentCategory] = useState<string>('');
   const [creatingSubFor, setCreatingSubFor] = useState<string | null>(null);
   const [newSubName, setNewSubName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -182,13 +193,19 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
+  const [moveModalTargets, setMoveModalTargets] = useState<string[] | null>(
+    null
+  );
+  const [moveModalBusy, setMoveModalBusy] = useState(false);
+  const [moveModalError, setMoveModalError] = useState<string | null>(null);
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [dragOverCategory, setDragOverCategory] = useState<string | null>(null);
   const [draggingCategory, setDraggingCategory] = useState<string | null>(null);
+  const [rootDropHover, setRootDropHover] = useState(false);
   const [dropIndicator, setDropIndicator] = useState<{
     target: string;
-    position: 'before' | 'after';
+    position: 'before' | 'after' | 'into';
   } | null>(null);
 
   const dragCounterRef = useRef(0);
@@ -340,11 +357,53 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     }
     try {
       setError(null);
-      await onCreateCategory(valid);
+      const parent = newParentCategory.trim() || null;
+      await onCreateCategory(valid, parent);
+      if (parent) {
+        setExpandedCategories((prev) => ({ ...prev, [parent]: true }));
+      }
       setNewName('');
+      setNewParentCategory('');
       setCreating(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : dict.createFailedError);
+    }
+  };
+
+  const openMoveModal = (targets: string[]) => {
+    const roots = targets.filter(
+      (n) =>
+        !targets.some(
+          (other) => other !== n && isDescendantOrSelfCategory(n, other)
+        )
+    );
+    if (roots.length === 0) return;
+    setConfirmDelete(null);
+    setConfirmBatchDelete(false);
+    setEditingName(null);
+    setCreatingSubFor(null);
+    setMoveModalError(null);
+    setMoveModalTargets(roots);
+  };
+
+  const executeMoveModal = async (targetParent: string | null) => {
+    if (!moveModalTargets || moveModalTargets.length === 0 || moveModalBusy) {
+      return;
+    }
+    setMoveModalBusy(true);
+    setMoveModalError(null);
+    try {
+      await onMoveCategoriesToParent(moveModalTargets, targetParent);
+      if (targetParent) {
+        setExpandedCategories((prev) => ({ ...prev, [targetParent]: true }));
+      }
+      setMoveModalTargets(null);
+    } catch (err) {
+      setMoveModalError(
+        err instanceof Error ? err.message : dict.createFailedError
+      );
+    } finally {
+      setMoveModalBusy(false);
     }
   };
 
@@ -460,103 +519,31 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     const hasTreeContentBelow =
       catViewMode === 'tree' && (sortedTreeItems.length > 0 || !hasChildren);
 
+    const getActiveDragRoots = (dragged: string): string[] => {
+      if (checkedSet.has(dragged) && checkedVisibleCategories.length > 0) {
+        return checkedVisibleCategories.filter(
+          (n) =>
+            !checkedVisibleCategories.some(
+              (other) => other !== n && isDescendantOrSelfCategory(n, other)
+            )
+        );
+      }
+      return [dragged];
+    };
+
+    const getCategoryDropPosition = (
+      rect: DOMRect,
+      clientY: number
+    ): 'before' | 'after' | 'into' => {
+      const ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+      if (ratio < 0.25) return 'before';
+      if (ratio > 0.75) return 'after';
+      return 'into';
+    };
+
     return (
       <li
         key={cat.name}
-        draggable={!disabled && !isEditing && !isConfirming && !isCreatingSubHere}
-        onDragStart={(e) => {
-          if (disabled || isEditing || isConfirming || isCreatingSubHere) {
-            e.preventDefault();
-            return;
-          }
-          e.stopPropagation();
-          draggingCategoryRef.current = cat.name;
-          setDraggingCategory(cat.name);
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData(CATEGORY_DRAG_MIME, cat.name);
-          e.dataTransfer.setData('text/plain', cat.name);
-        }}
-        onDragOver={(e) => {
-          if (disabled) return;
-          if (isCategoryDragEvent(e)) {
-            const dragged = draggingCategoryRef.current;
-            if (!dragged || dragged === cat.name) return;
-            if (getCategoryParent(dragged) !== getCategoryParent(cat.name)) {
-              return;
-            }
-            e.preventDefault();
-            e.stopPropagation();
-            e.dataTransfer.dropEffect = 'move';
-            const rect = e.currentTarget.getBoundingClientRect();
-            const pos: 'before' | 'after' =
-              e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-            if (
-              dropIndicator?.target !== cat.name ||
-              dropIndicator?.position !== pos
-            ) {
-              setDropIndicator({ target: cat.name, position: pos });
-            }
-            return;
-          }
-
-          if (!hasFileTransfer(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          e.dataTransfer.dropEffect = 'copy';
-          if (dragOverCategory !== cat.name) {
-            setDragOverCategory(cat.name);
-          }
-        }}
-        onDragLeave={(e) => {
-          if (disabled) return;
-          if (isCategoryDragEvent(e)) {
-            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-              setDropIndicator((prev) =>
-                prev?.target === cat.name ? null : prev
-              );
-            }
-            return;
-          }
-
-          if (!hasFileTransfer(e)) return;
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-            setDragOverCategory((prev) =>
-              prev === cat.name ? null : prev
-            );
-          }
-        }}
-        onDrop={(e) => {
-          if (disabled) return;
-          if (isCategoryDragEvent(e)) {
-            const dragged =
-              draggingCategoryRef.current ||
-              e.dataTransfer.getData(CATEGORY_DRAG_MIME);
-            const rect = e.currentTarget.getBoundingClientRect();
-            const pos: 'before' | 'after' =
-              e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-            e.preventDefault();
-            e.stopPropagation();
-            draggingCategoryRef.current = null;
-            setDraggingCategory(null);
-            setDropIndicator(null);
-            if (
-              dragged &&
-              dragged !== cat.name &&
-              getCategoryParent(dragged) === getCategoryParent(cat.name)
-            ) {
-              onReorderCategory(dragged, cat.name, pos);
-            }
-            return;
-          }
-
-          if (!hasFileTransfer(e)) return;
-          handleExternalDrop(cat.name, e);
-        }}
-        onDragEnd={() => {
-          draggingCategoryRef.current = null;
-          setDraggingCategory(null);
-          setDropIndicator(null);
-        }}
         className={`relative ${isChildBranch ? 'pl-3.5 pt-0.5' : ''} ${
           isDraggingSelf ? 'opacity-45' : ''
         }`}
@@ -574,7 +561,126 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
           <div className="pointer-events-none absolute -bottom-0.5 left-0 right-0 z-10 h-0.5 bg-[var(--accent)]" />
         )}
 
-        <div className="relative">
+        <div
+          className="relative"
+          draggable={!disabled && !isEditing && !isConfirming && !isCreatingSubHere}
+          onDragStart={(e) => {
+            if (disabled || isEditing || isConfirming || isCreatingSubHere) {
+              e.preventDefault();
+              return;
+            }
+            e.stopPropagation();
+            draggingCategoryRef.current = cat.name;
+            setDraggingCategory(cat.name);
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData(CATEGORY_DRAG_MIME, cat.name);
+            e.dataTransfer.setData('text/plain', cat.name);
+          }}
+          onDragOver={(e) => {
+            if (disabled) return;
+            if (isCategoryDragEvent(e)) {
+              const dragged = draggingCategoryRef.current;
+              if (!dragged || dragged === cat.name) return;
+              const movingRoots = getActiveDragRoots(dragged);
+              if (
+                movingRoots.some((root) =>
+                  isDescendantOrSelfCategory(cat.name, root)
+                )
+              ) {
+                return;
+              }
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pos = getCategoryDropPosition(rect, e.clientY);
+              if (
+                dropIndicator?.target !== cat.name ||
+                dropIndicator?.position !== pos
+              ) {
+                setDropIndicator({ target: cat.name, position: pos });
+              }
+              return;
+            }
+
+            if (!hasFileTransfer(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            if (dragOverCategory !== cat.name) {
+              setDragOverCategory(cat.name);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (disabled) return;
+            if (isCategoryDragEvent(e)) {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setDropIndicator((prev) =>
+                  prev?.target === cat.name ? null : prev
+                );
+              }
+              return;
+            }
+
+            if (!hasFileTransfer(e)) return;
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDragOverCategory((prev) =>
+                prev === cat.name ? null : prev
+              );
+            }
+          }}
+          onDrop={(e) => {
+            if (disabled) return;
+            if (isCategoryDragEvent(e)) {
+              const dragged =
+                draggingCategoryRef.current ||
+                e.dataTransfer.getData(CATEGORY_DRAG_MIME);
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pos = getCategoryDropPosition(rect, e.clientY);
+              e.preventDefault();
+              e.stopPropagation();
+              draggingCategoryRef.current = null;
+              setDraggingCategory(null);
+              setDropIndicator(null);
+              setRootDropHover(false);
+              if (!dragged || dragged === cat.name) return;
+              const movingRoots = getActiveDragRoots(dragged);
+              if (
+                movingRoots.some((root) =>
+                  isDescendantOrSelfCategory(cat.name, root)
+                )
+              ) {
+                return;
+              }
+              void (async () => {
+                try {
+                  setError(null);
+                  await onReorderCategory(dragged, cat.name, pos);
+                  if (pos === 'into') {
+                    setExpandedCategories((prev) => ({
+                      ...prev,
+                      [cat.name]: true,
+                    }));
+                  }
+                } catch (err) {
+                  setError(
+                    err instanceof Error ? err.message : dict.createFailedError
+                  );
+                }
+              })();
+              return;
+            }
+
+            if (!hasFileTransfer(e)) return;
+            handleExternalDrop(cat.name, e);
+          }}
+          onDragEnd={() => {
+            draggingCategoryRef.current = null;
+            setDraggingCategory(null);
+            setDropIndicator(null);
+            setRootDropHover(false);
+          }}
+        >
           {isChildBranch && (
             <>
               {isLastInBranch && (
@@ -632,8 +738,10 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
           className={`group/row flex items-center justify-between border px-1.5 py-2 transition-colors ${
             disabled ? 'cursor-default opacity-60' : 'cursor-pointer'
           } ${
-            isDropTarget
-              ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+            dropPos === 'into'
+              ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+              : isDropTarget
+              ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
               : selectMode && isChecked
               ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
               : isSelected
@@ -749,6 +857,15 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
 
           {!isEditing && (
             <div className="ml-1.5 flex shrink-0 items-center gap-1">
+              {dropPos === 'into' ? (
+                <span className="border border-[var(--accent)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-semibold text-[var(--accent)] whitespace-nowrap">
+                  {dict.moveCategoryIntoHint}
+                </span>
+              ) : isDropTarget ? (
+                <span className="border border-[var(--accent)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-semibold text-[var(--accent)] whitespace-nowrap">
+                  {dict.dropTargetIntoBadge}
+                </span>
+              ) : null}
               {!isConfirming && (() => {
                 const matchCount =
                   hasSearchQuery && matchCountByCategory
@@ -825,6 +942,15 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                         <FolderPlus className="h-3 w-3" />
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => openMoveModal([cat.name])}
+                      title={dict.moveCategoryTitle}
+                      aria-label={dict.moveCategoryTitle}
+                      className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      <FolderInput className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => startEditingCategory(cat.name)}
@@ -1129,6 +1255,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
             disabled={disabled}
             onClick={() => {
               setCreating((v) => !v);
+              setNewParentCategory('');
               setCreatingSubFor(null);
               setError(null);
             }}
@@ -1269,6 +1396,17 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
 
             <button
               type="button"
+              disabled={disabled || activeMoveTargets.length === 0}
+              onClick={() => openMoveModal(activeMoveTargets)}
+              title={dict.moveCategoryTitle}
+              aria-label={dict.moveCategoryTitle}
+              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35"
+            >
+              <FolderInput className="h-3 w-3" />
+            </button>
+
+            <button
+              type="button"
               disabled={disabled || !someChecked}
               onClick={() => setConfirmBatchDelete(true)}
               title={dict.deleteSelectedCategoriesTitle}
@@ -1300,29 +1438,59 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
       {creating && (
         <form
           onSubmit={handleSubmit}
-          className="border-b border-[var(--border-main)] bg-[var(--bg-surface)] p-3"
+          className="border-b border-[var(--border-main)] bg-[var(--bg-surface)] p-3 space-y-2"
         >
-          <label className="mb-1.5 block text-[11px] text-[var(--text-muted)]">
-            {dict.newCategoryLabel}
-          </label>
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder={dict.newCategoryPlaceholder}
-              className="min-w-0 flex-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="flex h-7 w-7 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
-              title={dict.createBtn}
-            >
-              <Check className="h-3.5 w-3.5" />
-            </button>
+          {categories.length > 0 && (
+            <div>
+              <label className="mb-1 block text-[10px] font-medium text-[var(--text-muted)]">
+                {dict.newCategoryParentLabel}
+              </label>
+              <select
+                value={newParentCategory}
+                onChange={(e) => setNewParentCategory(e.target.value)}
+                className="w-full border border-[var(--border-main)] bg-[var(--bg-input)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                <option
+                  value=""
+                  className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                >
+                  {dict.newCategoryRootOption}
+                </option>
+                {categories.map((cat) => (
+                  <option
+                    key={cat.name}
+                    value={cat.name}
+                    className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                  >
+                    {formatCategoryDisplayOption(cat.name)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div>
+            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+              {dict.newCategoryLabel}
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder={dict.newCategoryPlaceholder}
+                className="min-w-0 flex-1 border border-[var(--border-main)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="flex h-7 w-7 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)]"
+                title={dict.createBtn}
+              >
+                <Check className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-          {error && <p className="mt-1.5 text-[11px] text-[#DC2626]">{error}</p>}
+          {error && <p className="mt-1 text-[11px] text-[#DC2626]">{error}</p>}
         </form>
       )}
 
@@ -1343,11 +1511,83 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
       {isDraggingFiles && (
         <div className="pointer-events-none flex shrink-0 items-center gap-1.5 border-b border-[var(--accent)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--accent)]">
           <FolderPlus className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{dict.dropFolderOrFilesHint}</span>
+          <span className="truncate">
+            {dragOverCategory
+              ? `${dict.dropTargetCatPrefix}: ${formatCategoryBreadcrumb(dragOverCategory)} (${dict.dropTargetIntoBadge})`
+              : dict.dropTargetRootHint}
+          </span>
         </div>
       )}
 
-      <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-panel)] px-2.5 py-2">
+      {draggingCategory &&
+        !isDraggingFiles &&
+        (getCategoryParent(draggingCategory) !== null ||
+          (checkedSet.has(draggingCategory) &&
+            checkedVisibleCategories.some(
+              (c) => getCategoryParent(c) !== null
+            ))) && (
+          <div
+            onDragOver={(e) => {
+              if (!isCategoryDragEvent(e) || disabled) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+              if (!rootDropHover) setRootDropHover(true);
+              if (dropIndicator) setDropIndicator(null);
+            }}
+            onDragLeave={() => {
+              if (rootDropHover) setRootDropHover(false);
+            }}
+            onDrop={(e) => {
+              if (!isCategoryDragEvent(e) || disabled) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const dragged =
+                draggingCategoryRef.current ||
+                e.dataTransfer.getData(CATEGORY_DRAG_MIME);
+              draggingCategoryRef.current = null;
+              setDraggingCategory(null);
+              setDropIndicator(null);
+              setRootDropHover(false);
+              if (!dragged) return;
+              const movingList =
+                checkedSet.has(dragged) && checkedVisibleCategories.length > 0
+                  ? checkedVisibleCategories
+                  : [dragged];
+              void (async () => {
+                try {
+                  setError(null);
+                  await onMoveCategoriesToParent(movingList, null);
+                } catch (err) {
+                  setError(
+                    err instanceof Error ? err.message : dict.createFailedError
+                  );
+                }
+              })();
+            }}
+            className={`mx-2.5 mt-2 shrink-0 border border-dashed px-2.5 py-1.5 text-center text-[10px] font-semibold transition-colors ${
+              rootDropHover
+                ? 'border-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--accent)]'
+                : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+            }`}
+          >
+            {dict.moveCategoryDropRootHint}
+          </div>
+        )}
+
+      <div
+        onDragOver={(e) => {
+          if (
+            !disabled &&
+            hasFileTransfer(e) &&
+            !isCategoryDragEvent(e) &&
+            dragOverCategory !== null
+          ) {
+            setDragOverCategory(null);
+          }
+        }}
+        className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-panel)] px-2.5 py-2"
+      >
         {categories.length === 0 ? (
           <div className="px-3 py-8 text-center">
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
@@ -1540,6 +1780,15 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                             )}
                             <button
                               type="button"
+                              onClick={() => openMoveModal([activeCat.name])}
+                              title={dict.moveCategoryTitle}
+                              aria-label={dict.moveCategoryTitle}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              <FolderInput className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
                                 startEditingCategory(activeCat.name)
                               }
@@ -1623,6 +1872,175 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
           </ul>
         )}
       </div>
+
+      {selectMode && categories.length > 0 && (
+        <div className="relative flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2">
+          <span className="font-mono-tabular text-[11px] font-semibold text-[var(--text-secondary)]">
+            {checkedVisibleCategories.length}
+            {dict.selectedCountSuffix}
+          </span>
+          <button
+            type="button"
+            disabled={disabled || checkedVisibleCategories.length === 0}
+            onClick={() => openMoveModal(checkedVisibleCategories)}
+            title={dict.moveCategoryTitle}
+            className="flex h-7 items-center gap-1.5 border border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] px-2.5 font-mono-tabular text-[11px] font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-35 whitespace-nowrap"
+          >
+            <FolderInput className="h-3.5 w-3.5 shrink-0" />
+            <span>{dict.moveCategoryBtn}</span>
+          </button>
+        </div>
+      )}
+
+      {moveModalTargets && moveModalTargets.length > 0 && (() => {
+        const existingCatSet = new Set(categories.map((c) => c.name));
+        const allAlreadyRoot = moveModalTargets.every(
+          (t) => getCategoryParent(t) === null
+        );
+        const rootHasCollision = moveModalTargets.some((t) => {
+          const leaf = getCategoryLeafName(t);
+          return (
+            leaf !== t &&
+            existingCatSet.has(leaf) &&
+            !moveModalTargets.includes(leaf)
+          );
+        });
+        const rootDisabled =
+          moveModalBusy || allAlreadyRoot || rootHasCollision;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            onClick={() => {
+              if (!moveModalBusy) setMoveModalTargets(null);
+            }}
+          >
+            <div
+              className="w-full max-w-sm border border-[var(--border-strong)] bg-[var(--bg-panel)] p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex items-center justify-between border-b border-[var(--border-main)] pb-2">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  {dict.moveCategoryModalTitle}
+                </h3>
+                <button
+                  type="button"
+                  disabled={moveModalBusy}
+                  onClick={() => setMoveModalTargets(null)}
+                  aria-label={dict.close}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mb-3 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2.5 py-2">
+                <div className="mb-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                  {dict.moveCategorySourceLabel} ({moveModalTargets.length})
+                </div>
+                <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                  {moveModalTargets.length === 1
+                    ? formatCategoryBreadcrumb(moveModalTargets[0])
+                    : moveModalTargets
+                        .map((t) => formatCategoryBreadcrumb(t))
+                        .join(', ')}
+                </div>
+              </div>
+
+              <div className="mb-1.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                {dict.moveCategoryTargetLabel}
+              </div>
+
+              <div className="max-h-64 space-y-1 overflow-y-auto border border-[var(--border-main)] bg-[var(--bg-surface)] p-1.5">
+                <button
+                  type="button"
+                  disabled={rootDisabled}
+                  onClick={() => void executeMoveModal(null)}
+                  className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate">
+                      {dict.moveCategoryRootOption}
+                    </span>
+                  </span>
+                  {allAlreadyRoot ? (
+                    <span className="shrink-0 border border-[var(--border-main)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+                      {dict.moveCategoryCurrentBadge}
+                    </span>
+                  ) : rootHasCollision ? (
+                    <span className="shrink-0 border border-[#DC2626]/50 px-1 py-0.5 text-[9px] text-[#DC2626]">
+                      {dict.moveCategoryCollisionBadge}
+                    </span>
+                  ) : null}
+                </button>
+
+                {categories.map((cat) => {
+                  const isSelfOrDesc = moveModalTargets.some((t) =>
+                    isDescendantOrSelfCategory(cat.name, t)
+                  );
+                  const isCurrentParent =
+                    moveModalTargets.length === 1 &&
+                    getCategoryParent(moveModalTargets[0]) === cat.name;
+                  const hasCollision =
+                    !isSelfOrDesc &&
+                    moveModalTargets.some((t) => {
+                      const nextPath = `${cat.name}/${getCategoryLeafName(t)}`;
+                      return (
+                        nextPath !== t &&
+                        existingCatSet.has(nextPath) &&
+                        !moveModalTargets.includes(nextPath)
+                      );
+                    });
+                  const itemDisabled =
+                    moveModalBusy ||
+                    isSelfOrDesc ||
+                    isCurrentParent ||
+                    hasCollision;
+
+                  return (
+                    <button
+                      key={cat.name}
+                      type="button"
+                      disabled={itemDisabled}
+                      onClick={() => void executeMoveModal(cat.name)}
+                      className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span
+                          className="truncate"
+                          title={formatCategoryBreadcrumb(cat.name)}
+                        >
+                          {formatCategoryDisplayOption(cat.name)}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        {isCurrentParent && (
+                          <span className="border border-[var(--border-main)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+                            {dict.moveCategoryCurrentBadge}
+                          </span>
+                        )}
+                        {hasCollision && (
+                          <span className="border border-[#DC2626]/50 px-1 py-0.5 text-[9px] text-[#DC2626]">
+                            {dict.moveCategoryCollisionBadge}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {moveModalError && (
+                <p className="mt-2 text-[11px] text-[#DC2626]">
+                  {moveModalError}
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </aside>
   );
 };

@@ -3629,7 +3629,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           headings={markdownHeadings}
                           activeId={activeTocId}
                           speechState={speechState}
-                          showReadButtons={Boolean(settings.tocShowReadButtons)}
+                          showReadButtons={settings.tocShowReadButtons ?? true}
                           whiteboardMode={isWhiteboard}
                           dict={dict}
                           onChangeSide={handleChangeTocSide}
@@ -3638,7 +3638,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           }
                           onToggleReadButtons={() =>
                             onUpdateSettings({
-                              tocShowReadButtons: !settings.tocShowReadButtons,
+                              tocShowReadButtons: !(
+                                settings.tocShowReadButtons ?? true
+                              ),
                             })
                           }
                           onSelectTurn={handleSelectArchiveTurn}
@@ -3828,7 +3830,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           headings={markdownHeadings}
                           activeId={activeTocId}
                           speechState={speechState}
-                          showReadButtons={Boolean(settings.tocShowReadButtons)}
+                          showReadButtons={settings.tocShowReadButtons ?? true}
                           whiteboardMode={isWhiteboard}
                           dict={dict}
                           onChangeSide={handleChangeTocSide}
@@ -3837,7 +3839,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           }
                           onToggleReadButtons={() =>
                             onUpdateSettings({
-                              tocShowReadButtons: !settings.tocShowReadButtons,
+                              tocShowReadButtons: !(
+                                settings.tocShowReadButtons ?? true
+                              ),
                             })
                           }
                           onSelectTurn={handleSelectArchiveTurn}
@@ -3913,6 +3917,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       <img
                         src={media.objectUrl}
                         alt={media.fileName}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover"
                       />

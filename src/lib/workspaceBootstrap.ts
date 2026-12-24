@@ -13,6 +13,7 @@ import {
   verifyFsaPermission,
 } from './workspaceFs';
 import { sortCategoriesHierarchically } from './categoryPath';
+import { compareWorkspaceItemsByName } from './markdown';
 
 export interface SavedWorkspaceSelection {
   categoryName: string | null;
@@ -105,7 +106,7 @@ export function pickInitialItemId(
     if (ra !== undefined && rb !== undefined) return ra - rb;
     if (ra === undefined && rb !== undefined) return -1;
     if (ra !== undefined && rb === undefined) return 1;
-    return b.updatedAt - a.updatedAt;
+    return compareWorkspaceItemsByName(a, b);
   });
 
   return sorted[0]?.id ?? null;

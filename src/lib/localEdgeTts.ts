@@ -88,10 +88,10 @@ export function extractEdgeVoiceName(voiceId: string): string {
 
 export function getVoicePreset(voiceId: string, label?: string): VoiceParameters {
   if (voiceId === 'local:ja-JP-NanamiNeural') {
-    return { rate: 1.25, pitch: 1.2, volume: 0.8 };
+    return { rate: 1.25, pitch: 1.2, volume: 0.6 };
   }
   if (voiceId === 'local:ja-JP-KeitaNeural') {
-    return { rate: 1.15, pitch: 0.75, volume: 1.0 };
+    return { rate: 1.15, pitch: 0.75, volume: 0.65 };
   }
   const combined = `${voiceId} ${label ?? ''}`;
   if (/ichiro|一郎/i.test(combined)) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
@@ -134,6 +134,10 @@ const ArchiveImageCard: React.FC<{
   resolveMediaUrl,
   onExpandMedia,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [shouldLoad, setShouldLoad] = useState<boolean>(
+    () => typeof IntersectionObserver === 'undefined'
+  );
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
   const [errored, setErrored] = useState(false);
 
@@ -141,6 +145,33 @@ const ArchiveImageCard: React.FC<{
     image.src.startsWith('assets/') || image.src.startsWith('./assets/');
 
   useEffect(() => {
+    setShouldLoad(typeof IntersectionObserver === 'undefined');
+    setResolvedSrc(null);
+    setErrored(false);
+  }, [image.src, categoryName]);
+
+  useEffect(() => {
+    if (shouldLoad) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setShouldLoad(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoad(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldLoad, image.src, categoryName]);
+
+  useEffect(() => {
+    if (!shouldLoad) return;
     let active = true;
     setErrored(false);
     if (isLocalAsset) {
@@ -160,13 +191,28 @@ const ArchiveImageCard: React.FC<{
     return () => {
       active = false;
     };
-  }, [image.src, categoryName, isLocalAsset, resolveMediaUrl]);
+  }, [shouldLoad, image.src, categoryName, isLocalAsset, resolveMediaUrl]);
 
   const cardClass = whiteboardMode
     ? 'border-[#CBD5E1] bg-[#F8FAFC]'
     : 'border-[var(--border-main)] bg-[var(--bg-surface)]';
   const mutedText = whiteboardMode ? 'text-[#64748B]' : 'text-[var(--text-muted)]';
   const captionLabel = image.caption || image.alt || image.src;
+
+  if (!shouldLoad || (!resolvedSrc && !errored)) {
+    return (
+      <div
+        ref={containerRef}
+        data-tts-ignore="true"
+        className={`flex h-28 items-center justify-center gap-2 border px-3 py-2 text-xs ${cardClass} ${mutedText}`}
+      >
+        <ImageIcon className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 truncate font-mono-tabular">
+          {captionLabel}
+        </span>
+      </div>
+    );
+  }
 
   if (errored || !resolvedSrc) {
     return (
@@ -200,6 +246,8 @@ const ArchiveImageCard: React.FC<{
         <img
           src={resolvedSrc}
           alt={image.alt || captionLabel}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="max-h-64 w-full object-contain"
           onError={() => setErrored(true)}

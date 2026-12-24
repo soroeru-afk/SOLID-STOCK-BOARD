@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, ExternalLink, Film, Image as ImageIcon, Square } from 'lucide-react';
 import {
   EditorFontFamily,
@@ -71,6 +71,10 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
   resolveMediaUrl,
   onExpandMedia,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [shouldLoad, setShouldLoad] = useState<boolean>(
+    () => typeof IntersectionObserver === 'undefined'
+  );
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [errored, setErrored] = useState(false);
@@ -80,6 +84,34 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
   const isVideo = isVideoPath(src);
 
   useEffect(() => {
+    setShouldLoad(typeof IntersectionObserver === 'undefined');
+    setResolvedUrl(null);
+    setLoading(true);
+    setErrored(false);
+  }, [src, categoryName]);
+
+  useEffect(() => {
+    if (shouldLoad) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setShouldLoad(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoad(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldLoad, src, categoryName]);
+
+  useEffect(() => {
+    if (!shouldLoad) return;
     let active = true;
     setLoading(true);
     setErrored(false);
@@ -105,7 +137,7 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
     return () => {
       active = false;
     };
-  }, [src, categoryName, isLocalAsset, resolveMediaUrl]);
+  }, [shouldLoad, src, categoryName, isLocalAsset, resolveMediaUrl]);
 
   const isExternalHttp =
     src.startsWith('https://') || src.startsWith('http://');
@@ -116,9 +148,12 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
   const captionText = whiteboardMode ? 'text-[#475569]' : 'text-[var(--text-secondary)]';
   const borderSep = whiteboardMode ? 'border-[#CBD5E1]' : 'border-[var(--border-main)]';
 
-  if (loading) {
+  if (!shouldLoad || loading) {
     return (
-      <div className={`my-3 flex h-44 items-center justify-center border ${frameBorder} text-xs ${captionText}`}>
+      <div
+        ref={containerRef}
+        className={`my-3 flex h-44 items-center justify-center border ${frameBorder} text-xs ${captionText}`}
+      >
         {dict.loadingMedia}
       </div>
     );
@@ -205,6 +240,8 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
         <img
           src={resolvedUrl}
           alt={alt || src}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="max-h-80 w-full bg-black/5 object-contain"
           onError={() => setErrored(true)}

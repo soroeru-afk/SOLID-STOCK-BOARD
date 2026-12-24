@@ -2,7 +2,13 @@ export type ItemStatus = '未着手' | '作業中' | '完了';
 
 export type SupportedExtension = 'md' | 'txt' | 'json' | 'html';
 
-export type SortOption = 'manual' | 'updated_desc' | 'title_asc' | 'status_order';
+export type SortOption =
+  | 'manual'
+  | 'title_asc'
+  | 'title_desc'
+  | 'updated_desc'
+  | 'updated_asc'
+  | 'status_order';
 
 export type MoveDirection = 'top' | 'up' | 'down' | 'bottom';
 

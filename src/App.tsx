@@ -41,6 +41,7 @@ import {
 } from './lib/workspaceFs';
 import {
   buildSaveAsFileName,
+  compareWorkspaceItemsByName,
   extractMediaReferences,
   extractPreviewText,
   getExtension,
@@ -93,6 +94,7 @@ import { itemMatchesSearch } from './lib/searchHighlight';
 import {
   formatCategoryDisplayOption,
   getCategoryAncestorPaths,
+  getCategoryLeafName,
   getCategoryParent,
   isDescendantOrSelfCategory,
   normalizeCategoryPath,
@@ -112,6 +114,7 @@ const MANUAL_ORDER_STORAGE_KEY = STORAGE_KEYS.MANUAL_ORDER;
 const CATEGORY_ORDER_STORAGE_KEY = STORAGE_KEYS.CATEGORY_ORDER;
 const ITEM_MARKS_STORAGE_KEY = STORAGE_KEYS.ITEM_MARKS;
 const VISUAL_MARKS_STORAGE_KEY = STORAGE_KEYS.VISUAL_MARKS;
+const SORT_OPTION_STORAGE_KEY = STORAGE_KEYS.SORT_OPTION;
 
 const DEFAULT_SETTINGS: EditorSettings = {
   theme: 'black',
@@ -126,7 +129,7 @@ const DEFAULT_SETTINGS: EditorSettings = {
   itemTitleFontSize: 13,
   tocFontSize: 13,
   tocWidth: 240,
-  tocShowReadButtons: false,
+  tocShowReadButtons: true,
   writingDirection: 'horizontal',
   showControlPanel: true,
   markColors: {},
@@ -204,6 +207,25 @@ function loadInitialWidths(): PaneWidths {
   }
 }
 
+function loadInitialSortOption(): SortOption {
+  try {
+    const raw = kvGet(SORT_OPTION_STORAGE_KEY);
+    if (
+      raw === 'manual' ||
+      raw === 'title_asc' ||
+      raw === 'title_desc' ||
+      raw === 'updated_desc' ||
+      raw === 'updated_asc' ||
+      raw === 'status_order'
+    ) {
+      return raw;
+    }
+    return 'manual';
+  } catch {
+    return 'manual';
+  }
+}
+
 interface AppProps {
   initialWorkspace?: InitialWorkspaceData;
 }
@@ -252,7 +274,11 @@ export default function App({ initialWorkspace }: AppProps) {
   const [findScope, setFindScope] = useState<FindReplaceScope>('all');
   const [editorHasSelection, setEditorHasSelection] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ItemStatus | 'すべて'>('すべて');
-  const [sortOption, setSortOption] = useState<SortOption>('manual');
+  const [sortOption, setSortOption] = useState<SortOption>(loadInitialSortOption);
+  const handleChangeSort = useCallback((nextSort: SortOption) => {
+    setSortOption(nextSort);
+    kvSet(SORT_OPTION_STORAGE_KEY, nextSort);
+  }, []);
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
   const [checkedCategories, setCheckedCategories] = useState<string[]>([]);
   const [categoryOrderMap, setCategoryOrderMap] = useState<Record<string, string[]>>(() => {
@@ -1225,24 +1251,294 @@ export default function App({ initialWorkspace }: AppProps) {
     [orderedCategories, checkedCategories, selectedCategory, updateCategoryOrderList]
   );
 
+  const flattenCategoryTreeByParent = useCallback(
+    (orderedList: string[]): string[] => {
+      const byParent = new Map<string | null, string[]>();
+      const seen = new Set<string>();
+      for (const n of orderedList) {
+        if (!n || seen.has(n)) continue;
+        seen.add(n);
+        const p = getCategoryParent(n);
+        const list = byParent.get(p) ?? [];
+        list.push(n);
+        byParent.set(p, list);
+      }
+      const flattened: string[] = [];
+      const visit = (p: string | null) => {
+        for (const node of byParent.get(p) ?? []) {
+          flattened.push(node);
+          visit(node);
+        }
+      };
+      visit(null);
+      for (const n of orderedList) {
+        if (!flattened.includes(n)) flattened.push(n);
+      }
+      return flattened;
+    },
+    []
+  );
+
+  const handleMoveCategoriesToParent = useCallback(
+    async (
+      names: string[],
+      targetParent: string | null,
+      insertion?: { targetName: string; position: 'before' | 'after' }
+    ) => {
+      if (!backend || names.length === 0) return;
+      await flushPendingSave();
+
+      const normalizedParent = targetParent
+        ? normalizeCategoryPath(targetParent)
+        : '';
+      const rootsToMove = names.filter(
+        (n) =>
+          !names.some(
+            (other) => other !== n && isDescendantOrSelfCategory(n, other)
+          )
+      );
+      if (rootsToMove.length === 0) return;
+
+      if (
+        normalizedParent &&
+        rootsToMove.some((root) =>
+          isDescendantOrSelfCategory(normalizedParent, root)
+        )
+      ) {
+        throw new Error('自分自身の配下にカテゴリを移動することはできません。');
+      }
+
+      const movedPairs: Array<{ oldName: string; newName: string }> = [];
+      for (const oldName of rootsToMove) {
+        const leaf = getCategoryLeafName(oldName);
+        const desiredNewName = normalizedParent
+          ? `${normalizedParent}/${leaf}`
+          : leaf;
+        if (desiredNewName === oldName) {
+          movedPairs.push({ oldName, newName: oldName });
+          continue;
+        }
+        const safeNewName = await backend.renameCategory(
+          oldName,
+          desiredNewName
+        );
+        movedPairs.push({ oldName, newName: safeNewName });
+      }
+
+      const actualMoved = movedPairs.filter((p) => p.oldName !== p.newName);
+      const applyMovedPrefix = (pathStr: string): string => {
+        for (const { oldName, newName } of actualMoved) {
+          if (isDescendantOrSelfCategory(pathStr, oldName)) {
+            return replaceCategoryPrefix(pathStr, oldName, newName);
+          }
+        }
+        return pathStr;
+      };
+
+      const key = getCategoryOrderKey();
+      const baseOrder =
+        categoryOrderMap[key] && categoryOrderMap[key].length > 0
+          ? categoryOrderMap[key]
+          : orderedCategories.map((c) => c.name);
+
+      let nextOrder = baseOrder.map(applyMovedPrefix);
+      if (insertion) {
+        const movedNewRoots = movedPairs.map((p) => p.newName);
+        const movedRootSet = new Set(movedNewRoots);
+        const parentKey = normalizedParent || null;
+        const siblings = nextOrder.filter(
+          (n) => getCategoryParent(n) === parentKey
+        );
+        const remaining = siblings.filter((n) => !movedRootSet.has(n));
+        const targetIdx = remaining.indexOf(insertion.targetName);
+        if (targetIdx !== -1) {
+          const insertIdx =
+            insertion.position === 'before' ? targetIdx : targetIdx + 1;
+          const reorderedSiblings = [
+            ...remaining.slice(0, insertIdx),
+            ...movedNewRoots.filter((n) => siblings.includes(n)),
+            ...remaining.slice(insertIdx),
+          ];
+          const mergedForFlatten: string[] = [];
+          let placed = false;
+          for (const n of nextOrder) {
+            if (getCategoryParent(n) === parentKey) {
+              if (!placed) {
+                mergedForFlatten.push(...reorderedSiblings);
+                placed = true;
+              }
+            } else {
+              mergedForFlatten.push(n);
+            }
+          }
+          if (!placed) {
+            mergedForFlatten.push(...reorderedSiblings);
+          }
+          nextOrder = mergedForFlatten;
+        }
+      }
+      updateCategoryOrderList(flattenCategoryTreeByParent(nextOrder));
+
+      if (actualMoved.length > 0) {
+        const rootPrefix = `${backend.rootName}::`;
+        setManualOrderMap((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const [k, orderList] of Object.entries(prev)) {
+            if (!k.startsWith(rootPrefix)) continue;
+            const catName = k.slice(rootPrefix.length);
+            const nextCat = applyMovedPrefix(catName);
+            if (nextCat !== catName) {
+              delete next[k];
+              next[`${rootPrefix}${nextCat}`] = orderList;
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+          return next;
+        });
+
+        setItemMarksMap((prev) => {
+          const next: Record<string, MarkId> = {};
+          let changed = false;
+          for (const [k, v] of Object.entries(prev)) {
+            if (!k.startsWith(rootPrefix)) {
+              next[k] = v;
+              continue;
+            }
+            const rest = k.slice(rootPrefix.length);
+            const slashIdx = rest.lastIndexOf('/');
+            if (slashIdx > 0) {
+              const catName = rest.slice(0, slashIdx);
+              const filePart = rest.slice(slashIdx + 1);
+              const nextCat = applyMovedPrefix(catName);
+              if (nextCat !== catName) {
+                next[`${rootPrefix}${nextCat}/${filePart}`] = v;
+                changed = true;
+                continue;
+              }
+            }
+            next[k] = v;
+          }
+          if (!changed) return prev;
+          kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+          return next;
+        });
+
+        setVisualMarksMap((prev) => {
+          const next: Record<string, VisualTextMark[]> = {};
+          let changed = false;
+          for (const [k, v] of Object.entries(prev)) {
+            if (!k.startsWith(rootPrefix)) {
+              next[k] = v;
+              continue;
+            }
+            const rest = k.slice(rootPrefix.length);
+            const slashIdx = rest.lastIndexOf('/');
+            if (slashIdx > 0) {
+              const catName = rest.slice(0, slashIdx);
+              const filePart = rest.slice(slashIdx + 1);
+              const nextCat = applyMovedPrefix(catName);
+              if (nextCat !== catName) {
+                next[`${rootPrefix}${nextCat}/${filePart}`] = v;
+                changed = true;
+                continue;
+              }
+            }
+            next[k] = v;
+          }
+          if (!changed) return prev;
+          kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+          return next;
+        });
+
+        setCheckedCategories((prev) => prev.map(applyMovedPrefix));
+
+        if (selectedItemId) {
+          const slashIdx = selectedItemId.lastIndexOf('/');
+          if (slashIdx > 0) {
+            const catPart = selectedItemId.slice(0, slashIdx);
+            const filePart = selectedItemId.slice(slashIdx + 1);
+            const nextCat = applyMovedPrefix(catPart);
+            if (nextCat !== catPart) {
+              setSelectedItemId(`${nextCat}/${filePart}`);
+            }
+          }
+        }
+      }
+
+      const nextSelectedCat = selectedCategory
+        ? applyMovedPrefix(selectedCategory)
+        : selectedCategory;
+      await refreshWorkspace(backend, nextSelectedCat);
+      setPanelStatusMsg(
+        `MOVED CAT: ${movedPairs.map((p) => p.newName).join(', ')}`
+      );
+    },
+    [
+      backend,
+      categoryOrderMap,
+      flattenCategoryTreeByParent,
+      flushPendingSave,
+      getCategoryOrderKey,
+      orderedCategories,
+      refreshWorkspace,
+      selectedCategory,
+      selectedItemId,
+      updateCategoryOrderList,
+    ]
+  );
+
   const handleReorderCategory = useCallback(
-    (draggedName: string, targetName: string, position: 'before' | 'after') => {
+    async (
+      draggedName: string,
+      targetName: string,
+      position: 'before' | 'after' | 'into'
+    ) => {
       if (draggedName === targetName) return;
       const names = orderedCategories.map((c) => c.name);
       if (!names.includes(draggedName) || !names.includes(targetName)) return;
 
+      const checkedRoots = checkedCategories.filter(
+        (n) =>
+          names.includes(n) &&
+          !checkedCategories.some(
+            (other) => other !== n && isDescendantOrSelfCategory(n, other)
+          )
+      );
+      const movingList = checkedRoots.includes(draggedName)
+        ? checkedRoots
+        : [draggedName];
+
+      if (
+        movingList.some((root) => isDescendantOrSelfCategory(targetName, root))
+      ) {
+        return;
+      }
+
+      if (position === 'into') {
+        await handleMoveCategoriesToParent(movingList, targetName);
+        return;
+      }
+
       const targetParent = getCategoryParent(targetName);
-      if (getCategoryParent(draggedName) !== targetParent) return;
+      const allSameParent = movingList.every(
+        (n) => getCategoryParent(n) === targetParent
+      );
+
+      if (!allSameParent) {
+        await handleMoveCategoriesToParent(movingList, targetParent, {
+          targetName,
+          position,
+        });
+        return;
+      }
 
       const siblingNames = names.filter(
         (n) => getCategoryParent(n) === targetParent
       );
-      const checkedSiblings = checkedCategories.filter((n) =>
-        siblingNames.includes(n)
-      );
-      const movingSet = new Set(
-        checkedSiblings.includes(draggedName) ? checkedSiblings : [draggedName]
-      );
+      const movingSet = new Set(movingList);
       if (movingSet.has(targetName)) return;
 
       const movingOrdered = siblingNames.filter((n) => movingSet.has(n));
@@ -1278,13 +1574,25 @@ export default function App({ initialWorkspace }: AppProps) {
       updateCategoryOrderList(flattened);
       setPanelStatusMsg(`CAT REORDERED: ${draggedName}`);
     },
-    [orderedCategories, checkedCategories, updateCategoryOrderList]
+    [
+      orderedCategories,
+      checkedCategories,
+      handleMoveCategoriesToParent,
+      updateCategoryOrderList,
+    ]
   );
 
-  const handleCreateCategory = async (name: string) => {
+  const handleCreateCategory = async (
+    name: string,
+    parentCategory?: string | null
+  ) => {
     if (!backend) return;
     await flushPendingSave();
-    const safePath = normalizeCategoryPath(name);
+    const normalizedParent = parentCategory
+      ? normalizeCategoryPath(parentCategory)
+      : '';
+    const rawCombined = normalizedParent ? `${normalizedParent}/${name}` : name;
+    const safePath = normalizeCategoryPath(rawCombined);
     await backend.createCategory(safePath || name);
     const currentOrder = orderedCategories.map((c) => c.name);
     const toAdd = safePath
@@ -1293,7 +1601,9 @@ export default function App({ initialWorkspace }: AppProps) {
         )
       : [];
     if (toAdd.length > 0) {
-      updateCategoryOrderList([...currentOrder, ...toAdd]);
+      updateCategoryOrderList(
+        flattenCategoryTreeByParent([...currentOrder, ...toAdd])
+      );
     }
     await refreshWorkspace(backend, safePath || name);
   };
@@ -2145,8 +2455,15 @@ export default function App({ initialWorkspace }: AppProps) {
     let importedFolderCount = 0;
     let importedMediaCount = 0;
 
+    const normalizedDropParent = categoryName
+      ? normalizeCategoryPath(categoryName)
+      : '';
+
     for (const folderTree of payload.folders) {
-      const rootCat = await ensureCat(folderTree.folderName);
+      const targetFolderPath = normalizedDropParent
+        ? `${normalizedDropParent}/${folderTree.folderName}`
+        : folderTree.folderName;
+      const rootCat = await ensureCat(targetFolderPath);
       if (!rootCat) continue;
       importedFolderCount += 1;
       if (!firstTargetCategory) {
@@ -2238,7 +2555,9 @@ export default function App({ initialWorkspace }: AppProps) {
     }
 
     if (newlyOrdered.length > 0) {
-      updateCategoryOrderList([...currentOrder, ...newlyOrdered]);
+      updateCategoryOrderList(
+        flattenCategoryTreeByParent([...currentOrder, ...newlyOrdered])
+      );
     }
 
     const focusCategory = firstSavedItem?.categoryName ?? firstTargetCategory;
@@ -2739,17 +3058,27 @@ export default function App({ initialWorkspace }: AppProps) {
           if (ra !== undefined && rb !== undefined) return ra - rb;
           if (ra === undefined && rb !== undefined) return -1;
           if (ra !== undefined && rb === undefined) return 1;
-          return b.updatedAt - a.updatedAt;
-        }
-        if (mode === 'updated_desc') {
-          return b.updatedAt - a.updatedAt;
+          return compareWorkspaceItemsByName(a, b);
         }
         if (mode === 'title_asc') {
-          return a.title.localeCompare(b.title, 'ja');
+          return compareWorkspaceItemsByName(a, b);
+        }
+        if (mode === 'title_desc') {
+          return compareWorkspaceItemsByName(b, a);
+        }
+        if (mode === 'updated_desc') {
+          return (
+            b.updatedAt - a.updatedAt || compareWorkspaceItemsByName(a, b)
+          );
+        }
+        if (mode === 'updated_asc') {
+          return (
+            a.updatedAt - b.updatedAt || compareWorkspaceItemsByName(a, b)
+          );
         }
         return (
           STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
-          b.updatedAt - a.updatedAt
+          compareWorkspaceItemsByName(a, b)
         );
       });
     },
@@ -3047,7 +3376,7 @@ export default function App({ initialWorkspace }: AppProps) {
         mergedFull.map((it) => it.fileName)
       );
       if (sortOption !== 'manual') {
-        setSortOption('manual');
+        handleChangeSort('manual');
       }
       setPanelStatusMsg(`MOVED: ${direction.toUpperCase()}`);
     },
@@ -3060,6 +3389,7 @@ export default function App({ initialWorkspace }: AppProps) {
       sortItemsList,
       sortOption,
       getItemMark,
+      handleChangeSort,
       updateCategoryManualOrder,
     ]
   );
@@ -3497,6 +3827,7 @@ export default function App({ initialWorkspace }: AppProps) {
           onMoveCategories={handleMoveCategories}
           onReorderCategory={handleReorderCategory}
           onCreateCategory={handleCreateCategory}
+          onMoveCategoriesToParent={handleMoveCategoriesToParent}
           onRenameCategory={handleRenameCategory}
           onDeleteCategories={handleDeleteCategories}
           onImportDroppedToCategory={(categoryName, payload) =>
@@ -3544,7 +3875,7 @@ export default function App({ initialWorkspace }: AppProps) {
           onDeleteItems={handleDeleteItems}
           onRenameItemTitle={handleRenameItemTitle}
           onChangeStatusFilter={setStatusFilter}
-          onChangeSort={setSortOption}
+          onChangeSort={handleChangeSort}
           onCreateNewItem={openNewItemModal}
           onImportTextFiles={(files) => importStandaloneFiles(files)}
           settings={settings}

@@ -454,11 +454,17 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               <option value="manual" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
                 {dict.sortManual}
               </option>
+              <option value="title_asc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortTitle}
+              </option>
+              <option value="title_desc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortTitleDesc}
+              </option>
               <option value="updated_desc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
                 {dict.sortUpdated}
               </option>
-              <option value="title_asc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
-                {dict.sortTitle}
+              <option value="updated_asc" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                {dict.sortUpdatedAsc}
               </option>
               <option value="status_order" className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
                 {dict.sortStatus}

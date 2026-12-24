@@ -5,6 +5,28 @@ import {
   isAiSearchArchiveHtml,
 } from './aiSearchArchive';
 
+const NATURAL_JA_COLLATOR = new Intl.Collator('ja', {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export function compareNaturalNames(a: string, b: string): number {
+  const normA = a.normalize('NFKC');
+  const normB = b.normalize('NFKC');
+  const primary = NATURAL_JA_COLLATOR.compare(normA, normB);
+  if (primary !== 0) return primary;
+  return a.localeCompare(b, 'ja', { numeric: true });
+}
+
+export function compareWorkspaceItemsByName(
+  a: Pick<WorkspaceItem, 'title' | 'fileName'>,
+  b: Pick<WorkspaceItem, 'title' | 'fileName'>
+): number {
+  const titleCmp = compareNaturalNames(a.title, b.title);
+  if (titleCmp !== 0) return titleCmp;
+  return compareNaturalNames(a.fileName, b.fileName);
+}
+
 const VALID_STATUSES: ItemStatus[] = ['未着手', '作業中', '完了'];
 
 const EXTRA_TEXT_EXTENSIONS =
