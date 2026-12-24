@@ -1,4 +1,9 @@
 import { SupportedExtension } from '../types/workspace';
+import {
+  extractAiSearchArchiveReadableText,
+  isAiSearchArchiveHtml,
+} from './aiSearchArchive';
+import { looksLikeHtmlContent } from './markdown';
 
 export const LOCAL_EDGE_TTS_BASE_URL = 'http://127.0.0.1:5055';
 
@@ -298,7 +303,10 @@ export function buildReadableTextFromItem(
   extension: SupportedExtension
 ): string {
   if (!body.trim()) return '';
-  if (extension === 'html') {
+  if (extension === 'html' || (isAiSearchArchiveHtml(body) && looksLikeHtmlContent(body))) {
+    if (isAiSearchArchiveHtml(body)) {
+      return extractAiSearchArchiveReadableText(body);
+    }
     return body
       .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
       .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')

@@ -118,6 +118,7 @@ export interface UiDictionary {
   dropToSaveTarget: string;
   dropTextFilesTitle: string;
   dropTextFilesHint: string;
+  dropFolderOrFilesHint: string;
   dropTargetCategoryPrefix: string;
   dropMediaOrTextTitle: string;
   titlePlaceholder: string;
@@ -238,6 +239,8 @@ export interface UiDictionary {
   inkOpacityLabel: string;
   categoryFontSizeLabel: string;
   itemTitleFontSizeLabel: string;
+  tocFontSizeLabel: string;
+  tocWidthLabel: string;
   fontMono: string;
   fontSans: string;
   fontSerif: string;
@@ -349,6 +352,38 @@ export interface UiDictionary {
   modalFormatLabel: string;
   modalAutoCategory: string;
   modalSubmit: string;
+
+  // TOC & AI Search Archive
+  tocBtn: string;
+  tocBtnTitle: string;
+  tocTitle: string;
+  tocCloseTitle: string;
+  tocSideLeft: string;
+  tocSideRight: string;
+  tocSideLeftTitle: string;
+  tocSideRightTitle: string;
+  tocFontSizeDecreaseTitle: string;
+  tocFontSizeIncreaseTitle: string;
+  tocResizeTitle: string;
+  tocEmptyArchive: string;
+  tocEmptyMarkdown: string;
+  tocEmptyGeneric: string;
+  archiveSavedAt: string;
+  archiveTurnsUnit: string;
+  archiveSourceUrl: string;
+  archiveFilterPlaceholder: string;
+  archiveClearFilter: string;
+  archiveExpandAll: string;
+  archiveCollapseAll: string;
+  archiveUserLabel: string;
+  archiveAiLabel: string;
+  archivePromptDefaultTitle: string;
+  archiveCopyBtn: string;
+  archiveCopiedBtn: string;
+  archiveCodeLabel: string;
+  archiveNoMatchingTurns: string;
+  archiveTurnPrefix: string;
+  archiveToggleTurnTitle: string;
 }
 
 const JA: UiDictionary = {
@@ -470,6 +505,7 @@ const JA: UiDictionary = {
   dropToSaveTarget: '保存先',
   dropTextFilesTitle: 'テキストファイルをドロップして追加',
   dropTextFilesHint: '対応形式: .txt / .md / .json / .html などのテキストファイル',
+  dropFolderOrFilesHint: 'フォルダをドロップでカテゴリ追加（ファイルは一覧へ追加）',
   dropTargetCategoryPrefix: '追加先カテゴリ',
   dropMediaOrTextTitle: 'メディア保存 / テキストファイル追加',
   titlePlaceholder: 'タイトルを入力...',
@@ -589,6 +625,8 @@ const JA: UiDictionary = {
   inkOpacityLabel: '文字の濃さ',
   categoryFontSizeLabel: 'カテゴリ文字サイズ',
   itemTitleFontSizeLabel: 'タイトル文字サイズ',
+  tocFontSizeLabel: '目次文字サイズ',
+  tocWidthLabel: '目次パネル幅',
   fontMono: '等幅',
   fontSans: 'ゴシック',
   fontSerif: '明朝',
@@ -695,6 +733,37 @@ const JA: UiDictionary = {
   modalFormatLabel: 'ファイル形式',
   modalAutoCategory: '未整理（自動作成）',
   modalSubmit: '作成する',
+
+  tocBtn: '目次',
+  tocBtnTitle: '目次サイドパネルを開く / 閉じる',
+  tocTitle: '目次',
+  tocCloseTitle: '目次パネルを閉じる',
+  tocSideLeft: '左',
+  tocSideRight: '右',
+  tocSideLeftTitle: '目次パネルを左サイドに表示',
+  tocSideRightTitle: '目次パネルを右サイドに表示',
+  tocFontSizeDecreaseTitle: '目次の文字を小さくする',
+  tocFontSizeIncreaseTitle: '目次の文字を大きくする',
+  tocResizeTitle: 'ドラッグで目次の幅を調整（ダブルクリックで初期幅に戻す）',
+  tocEmptyArchive: '表示できるターンがありません。',
+  tocEmptyMarkdown: '見出し（# / ## / ###）がありません。',
+  tocEmptyGeneric: 'このドキュメントには目次項目がありません。',
+  archiveSavedAt: '保存日時',
+  archiveTurnsUnit: 'ターン',
+  archiveSourceUrl: '元URL',
+  archiveFilterPlaceholder: 'スレッド内絞込...',
+  archiveClearFilter: '絞込をクリア',
+  archiveExpandAll: 'すべて開く',
+  archiveCollapseAll: 'すべて折りたたむ',
+  archiveUserLabel: '自分の書き込み',
+  archiveAiLabel: 'AIの回答',
+  archivePromptDefaultTitle: 'プロンプトの中身',
+  archiveCopyBtn: 'コピー',
+  archiveCopiedBtn: 'コピー済',
+  archiveCodeLabel: 'コード',
+  archiveNoMatchingTurns: '絞り込み条件に一致するターンがありません。',
+  archiveTurnPrefix: 'TURN',
+  archiveToggleTurnTitle: 'このターンを折りたたむ / 展開する',
 };
 
 const EN: UiDictionary = {
@@ -816,6 +885,7 @@ const EN: UiDictionary = {
   dropToSaveTarget: 'Target',
   dropTextFilesTitle: 'Drop Text Files to Add',
   dropTextFilesHint: 'Supported: .txt / .md / .json / .html and plain text files',
+  dropFolderOrFilesHint: 'Drop folder to add as category (or drop files)',
   dropTargetCategoryPrefix: 'Target Category',
   dropMediaOrTextTitle: 'Drop Media to Save or Text Files to Import',
   titlePlaceholder: 'Enter title...',
@@ -935,6 +1005,8 @@ const EN: UiDictionary = {
   inkOpacityLabel: 'INK OPACITY',
   categoryFontSizeLabel: 'CATEGORY SIZE',
   itemTitleFontSizeLabel: 'TITLE SIZE',
+  tocFontSizeLabel: 'OUTLINE SIZE',
+  tocWidthLabel: 'OUTLINE WIDTH',
   fontMono: 'MONO',
   fontSans: 'GOTHIC',
   fontSerif: 'MINCHO',
@@ -1041,6 +1113,37 @@ const EN: UiDictionary = {
   modalFormatLabel: 'File Format',
   modalAutoCategory: 'Unsorted (Auto-create)',
   modalSubmit: 'Create',
+
+  tocBtn: 'TOC',
+  tocBtnTitle: 'Toggle Table of Contents side panel',
+  tocTitle: 'OUTLINE',
+  tocCloseTitle: 'Close outline panel',
+  tocSideLeft: 'L',
+  tocSideRight: 'R',
+  tocSideLeftTitle: 'Dock outline panel on left side',
+  tocSideRightTitle: 'Dock outline panel on right side',
+  tocFontSizeDecreaseTitle: 'Decrease outline font size',
+  tocFontSizeIncreaseTitle: 'Increase outline font size',
+  tocResizeTitle: 'Drag to resize outline width (double-click to reset)',
+  tocEmptyArchive: 'No turns to display.',
+  tocEmptyMarkdown: 'No headings (# / ## / ###) found.',
+  tocEmptyGeneric: 'No outline items in this document.',
+  archiveSavedAt: 'Saved',
+  archiveTurnsUnit: 'turns',
+  archiveSourceUrl: 'Source URL',
+  archiveFilterPlaceholder: 'Filter thread...',
+  archiveClearFilter: 'Clear filter',
+  archiveExpandAll: 'Expand all',
+  archiveCollapseAll: 'Collapse all',
+  archiveUserLabel: 'My Prompt',
+  archiveAiLabel: 'AI Response',
+  archivePromptDefaultTitle: 'Prompt Content',
+  archiveCopyBtn: 'Copy',
+  archiveCopiedBtn: 'Copied',
+  archiveCodeLabel: 'Code',
+  archiveNoMatchingTurns: 'No turns match the filter.',
+  archiveTurnPrefix: 'TURN',
+  archiveToggleTurnTitle: 'Collapse / Expand turn',
 };
 
 export function getDict(lang: AppLanguage): UiDictionary {

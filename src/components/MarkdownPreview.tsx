@@ -9,9 +9,12 @@ import {
 import {
   detectStandaloneMediaUrl,
   extractYouTubeId,
+  extractYouTubeLinksFromText,
   isVideoPath,
   looksLikeHtmlContent,
+  parseYouTubeLink,
   sanitizeHtmlForPreview,
+  YouTubeLinkMatch,
 } from '../lib/markdown';
 import { buildVisualSegments } from '../lib/visualMarks';
 import {
@@ -20,6 +23,7 @@ import {
   renderHighlightedText,
 } from '../lib/searchHighlight';
 import { UiDictionary } from '../lib/i18n';
+import { YouTubeEmbedCard } from './YouTubeEmbedCard';
 
 interface MarkdownPreviewProps {
   content: string;
@@ -235,51 +239,109 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
   );
 };
 
-const YouTubeEmbedRenderer: React.FC<{
-  videoId: string;
-  url: string;
-  alt?: string;
-  whiteboardMode: boolean;
-  dict: UiDictionary;
-}> = ({ videoId, url, alt, whiteboardMode, dict }) => {
-  const frameBorder = whiteboardMode
-    ? 'border-[#CBD5E1] bg-[#F8FAFC]'
-    : 'border-[var(--border-main)] bg-[var(--bg-surface)]';
-  const captionText = whiteboardMode ? 'text-[#475569]' : 'text-[var(--text-secondary)]';
-  const borderSep = whiteboardMode ? 'border-[#CBD5E1]' : 'border-[var(--border-main)]';
+function renderPlainSegmentWithYouTubeLinks(
+  text: string,
+  whiteboardMode: boolean,
+  highlightQuery: string,
+  keyPrefix: string
+): React.ReactNode {
+  if (!/youtu\.be|youtube(?:-nocookie)?\.com/i.test(text)) {
+    return renderHighlightedText(text, highlightQuery, whiteboardMode);
+  }
+  const urlRegex = /https?:\/\/[^\s<>()[\]"'「」『』【】、。]+/gi;
+  const parts: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  let seg = 0;
 
-  return (
-    <figure
-      style={{ writingMode: 'horizontal-tb' }}
-      className={`my-3 max-w-full overflow-hidden border ${frameBorder}`}
-    >
-      <div className="relative aspect-video w-full bg-black">
-        <iframe
-          src={`https://www.youtube.com/embed/${videoId}?rel=0`}
-          title={alt || `YouTube (${videoId})`}
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          allowFullScreen
-          referrerPolicy="strict-origin-when-cross-origin"
-          className="h-full w-full border-0"
-        />
-      </div>
-      <figcaption className={`flex items-center justify-between gap-2 border-t ${borderSep} px-3 py-1.5 text-[11px] ${captionText}`}>
-        <span className="min-w-0 flex-1 truncate font-mono-tabular">
-          {alt || url}
-        </span>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex shrink-0 items-center gap-1 font-medium text-[#D97706] hover:text-[#F59E0B] whitespace-nowrap"
-        >
-          <span>{dict.openExternalUrl}</span>
-          <ExternalLink className="h-3 w-3" />
-        </a>
-      </figcaption>
-    </figure>
-  );
-};
+  while ((m = urlRegex.exec(text)) !== null) {
+    const raw = m[0];
+    const cleaned = raw.replace(/[.,;:!?」』】〉》"'`)]+$/, '');
+    const yt = parseYouTubeLink(cleaned);
+    if (!yt) continue;
+
+    if (m.index > lastIdx) {
+      parts.push(
+        <React.Fragment key={`${keyPrefix}-tx-${seg++}`}>
+          {renderHighlightedText(
+            text.slice(lastIdx, m.index),
+            highlightQuery,
+            whiteboardMode
+          )}
+        </React.Fragment>
+      );
+    }
+
+    parts.push(
+      <a
+        key={`${keyPrefix}-yt-${seg++}`}
+        href={cleaned}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={`underline underline-offset-2 transition-colors break-all ${
+          whiteboardMode
+            ? 'text-[#0F172A] decoration-[#64748B] hover:text-[#B45309]'
+            : 'text-[var(--text-primary)] decoration-[var(--text-muted)] hover:text-[var(--accent)]'
+        }`}
+      >
+        {renderHighlightedText(cleaned, highlightQuery, whiteboardMode)}
+      </a>
+    );
+
+    const trailing = raw.slice(cleaned.length);
+    if (trailing) {
+      parts.push(
+        <React.Fragment key={`${keyPrefix}-tr-${seg++}`}>
+          {renderHighlightedText(trailing, highlightQuery, whiteboardMode)}
+        </React.Fragment>
+      );
+    }
+    lastIdx = m.index + raw.length;
+  }
+
+  if (lastIdx === 0) {
+    return renderHighlightedText(text, highlightQuery, whiteboardMode);
+  }
+  if (lastIdx < text.length) {
+    parts.push(
+      <React.Fragment key={`${keyPrefix}-end-${seg++}`}>
+        {renderHighlightedText(
+          text.slice(lastIdx),
+          highlightQuery,
+          whiteboardMode
+        )}
+      </React.Fragment>
+    );
+  }
+  return parts;
+}
+
+function extractMarkdownYouTubeLinks(text: string): YouTubeLinkMatch[] {
+  if (!text || !/youtu\.be|youtube(?:-nocookie)?\.com/i.test(text)) {
+    return [];
+  }
+  const withoutInlineCode = text.replace(/`[^`]+`/g, ' ');
+  const out: YouTubeLinkMatch[] = [];
+  const seenIds = new Set<string>();
+
+  const mdLinkRegex = /\[[^\]]+\]\(([^)]+)\)/g;
+  let linkMatch: RegExpExecArray | null;
+  while ((linkMatch = mdLinkRegex.exec(withoutInlineCode)) !== null) {
+    const parsed = parseYouTubeLink(linkMatch[1].trim());
+    if (parsed && !seenIds.has(parsed.videoId)) {
+      seenIds.add(parsed.videoId);
+      out.push(parsed);
+    }
+  }
+
+  for (const yt of extractYouTubeLinksFromText(withoutInlineCode)) {
+    if (!seenIds.has(yt.videoId)) {
+      seenIds.add(yt.videoId);
+      out.push(yt);
+    }
+  }
+  return out;
+}
 
 function renderInline(
   text: string,
@@ -297,10 +359,11 @@ function renderInline(
     if (match.index > lastIndex) {
       tokens.push(
         <React.Fragment key={`t-${keyIdx++}`}>
-          {renderHighlightedText(
+          {renderPlainSegmentWithYouTubeLinks(
             text.slice(lastIndex, match.index),
+            whiteboardMode,
             highlightQuery,
-            whiteboardMode
+            `t-${keyIdx}`
           )}
         </React.Fragment>
       );
@@ -402,10 +465,11 @@ function renderInline(
   if (lastIndex < text.length) {
     tokens.push(
       <React.Fragment key={`tail-${keyIdx++}`}>
-        {renderHighlightedText(
+        {renderPlainSegmentWithYouTubeLinks(
           text.slice(lastIndex),
+          whiteboardMode,
           highlightQuery,
-          whiteboardMode
+          `tail-${keyIdx}`
         )}
       </React.Fragment>
     );
@@ -698,6 +762,19 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           })}
         </pre>
       );
+      const bufferYt = extractYouTubeLinksFromText(joined);
+      bufferYt.forEach((yt) => {
+        txtNodes.push(
+          <YouTubeEmbedCard
+            key={`txt-yt-inline-${keySuffix}-${yt.videoId}`}
+            videoId={yt.videoId}
+            url={yt.url}
+            startSeconds={yt.startSeconds}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+          />
+        );
+      });
       textBuffer = [];
     };
 
@@ -711,7 +788,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         const ytId = extractYouTubeId(mediaSrc);
         if (ytId) {
           txtNodes.push(
-            <YouTubeEmbedRenderer
+            <YouTubeEmbedCard
               key={`txt-yt-${idx}`}
               videoId={ytId}
               url={mediaSrc}
@@ -743,7 +820,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         flushTextBuffer(idx);
         if (standalone.kind === 'youtube') {
           txtNodes.push(
-            <YouTubeEmbedRenderer
+            <YouTubeEmbedCard
               key={`txt-yt-url-${idx}`}
               videoId={standalone.videoId}
               url={standalone.url}
@@ -859,7 +936,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       const ytId = extractYouTubeId(mediaSrc);
       if (ytId) {
         elements.push(
-          <YouTubeEmbedRenderer
+          <YouTubeEmbedCard
             key={`yt-md-${i}`}
             videoId={ytId}
             url={mediaSrc}
@@ -890,7 +967,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     if (standaloneMedia) {
       if (standaloneMedia.kind === 'youtube') {
         elements.push(
-          <YouTubeEmbedRenderer
+          <YouTubeEmbedCard
             key={`yt-url-${i}`}
             videoId={standaloneMedia.videoId}
             url={standaloneMedia.url}
@@ -927,7 +1004,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           ? `mt-3.5 mb-1.5 text-[1.12em] font-semibold ${bodyColor}`
           : `mt-3 mb-1 text-[1em] font-semibold ${bodyColor}`;
       elements.push(
-        <div key={`h-${i}`} className={cls}>
+        <div key={`h-${i}`} data-md-heading-line={i} className={cls}>
           {renderInline(text, whiteboardMode, highlightQuery, customInkActive)}
         </div>
       );
@@ -948,21 +1025,33 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         quoteLines.push(lines[i].slice(2));
         i++;
       }
+      const quoteYt = extractMarkdownYouTubeLinks(quoteLines.join('\n'));
       elements.push(
-        <blockquote
-          key={`bq-${startIdx}`}
-          className={`my-3 border px-4 py-2.5 ${
-            whiteboardMode
-              ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]'
-              : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-          }`}
-        >
-          {quoteLines.map((q, idx) => (
-            <p key={idx}>
-              {renderInline(q, whiteboardMode, highlightQuery, customInkActive)}
-            </p>
+        <React.Fragment key={`bq-${startIdx}`}>
+          <blockquote
+            className={`my-3 border px-4 py-2.5 ${
+              whiteboardMode
+                ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]'
+                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+            }`}
+          >
+            {quoteLines.map((q, idx) => (
+              <p key={idx}>
+                {renderInline(q, whiteboardMode, highlightQuery, customInkActive)}
+              </p>
+            ))}
+          </blockquote>
+          {quoteYt.map((yt) => (
+            <YouTubeEmbedCard
+              key={`bq-yt-${startIdx}-${yt.videoId}`}
+              videoId={yt.videoId}
+              url={yt.url}
+              startSeconds={yt.startSeconds}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
           ))}
-        </blockquote>
+        </React.Fragment>
       );
       continue;
     }
@@ -972,38 +1061,50 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       const lineIdx = i;
       const checked = checkMatch[2].toLowerCase() === 'x';
       const label = checkMatch[3];
+      const checkYt = extractMarkdownYouTubeLinks(label);
       elements.push(
-        <button
-          key={`chk-${lineIdx}`}
-          type="button"
-          onClick={() => onToggleChecklistLine?.(lineIdx)}
-          className={`my-1 flex w-full items-start gap-2.5 px-1 py-1 text-left transition-colors ${
-            whiteboardMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <span
-            className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center border ${
-              checked
-                ? 'border-[#D97706] bg-[#D97706] text-[#090B0E]'
-                : whiteboardMode
-                ? 'border-[#64748B] bg-white text-transparent'
-                : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+        <React.Fragment key={`chk-${lineIdx}`}>
+          <button
+            type="button"
+            onClick={() => onToggleChecklistLine?.(lineIdx)}
+            className={`my-1 flex w-full items-start gap-2.5 px-1 py-1 text-left transition-colors ${
+              whiteboardMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[var(--bg-hover)]'
             }`}
           >
-            {checked ? (
-              <Check className="h-3 w-3 stroke-[2.5]" />
-            ) : (
-              <Square className="h-3 w-3 opacity-0" />
-            )}
-          </span>
-          <span
-            className={
-              checked ? `${mutedColor} line-through` : bodyColor
-            }
-          >
-            {renderInline(label, whiteboardMode, highlightQuery, customInkActive)}
-          </span>
-        </button>
+            <span
+              className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center border ${
+                checked
+                  ? 'border-[#D97706] bg-[#D97706] text-[#090B0E]'
+                  : whiteboardMode
+                  ? 'border-[#64748B] bg-white text-transparent'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+              }`}
+            >
+              {checked ? (
+                <Check className="h-3 w-3 stroke-[2.5]" />
+              ) : (
+                <Square className="h-3 w-3 opacity-0" />
+              )}
+            </span>
+            <span
+              className={
+                checked ? `${mutedColor} line-through` : bodyColor
+              }
+            >
+              {renderInline(label, whiteboardMode, highlightQuery, customInkActive)}
+            </span>
+          </button>
+          {checkYt.map((yt) => (
+            <YouTubeEmbedCard
+              key={`chk-yt-${lineIdx}-${yt.videoId}`}
+              videoId={yt.videoId}
+              url={yt.url}
+              startSeconds={yt.startSeconds}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
+          ))}
+        </React.Fragment>
       );
       i++;
       continue;
@@ -1019,17 +1120,27 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         listItems.push(m[2]);
         i++;
       }
+      const ulYt = extractMarkdownYouTubeLinks(listItems.join('\n'));
       elements.push(
-        <ul
-          key={`ul-${startIdx}`}
-          className={`my-2 space-y-1 pl-5 list-disc ${bodyColor}`}
-        >
-          {listItems.map((itemText, idx) => (
-            <li key={idx}>
-              {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
-            </li>
+        <React.Fragment key={`ul-${startIdx}`}>
+          <ul className={`my-2 space-y-1 pl-5 list-disc ${bodyColor}`}>
+            {listItems.map((itemText, idx) => (
+              <li key={idx}>
+                {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
+              </li>
+            ))}
+          </ul>
+          {ulYt.map((yt) => (
+            <YouTubeEmbedCard
+              key={`ul-yt-${startIdx}-${yt.videoId}`}
+              videoId={yt.videoId}
+              url={yt.url}
+              startSeconds={yt.startSeconds}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
           ))}
-        </ul>
+        </React.Fragment>
       );
       continue;
     }
@@ -1044,17 +1155,27 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         listItems.push(m[1]);
         i++;
       }
+      const olYt = extractMarkdownYouTubeLinks(listItems.join('\n'));
       elements.push(
-        <ol
-          key={`ol-${startIdx}`}
-          className={`my-2 space-y-1 pl-5 list-decimal ${bodyColor}`}
-        >
-          {listItems.map((itemText, idx) => (
-            <li key={idx}>
-              {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
-            </li>
+        <React.Fragment key={`ol-${startIdx}`}>
+          <ol className={`my-2 space-y-1 pl-5 list-decimal ${bodyColor}`}>
+            {listItems.map((itemText, idx) => (
+              <li key={idx}>
+                {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
+              </li>
+            ))}
+          </ol>
+          {olYt.map((yt) => (
+            <YouTubeEmbedCard
+              key={`ol-yt-${startIdx}-${yt.videoId}`}
+              videoId={yt.videoId}
+              url={yt.url}
+              startSeconds={yt.startSeconds}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
           ))}
-        </ol>
+        </React.Fragment>
       );
       continue;
     }
@@ -1067,10 +1188,23 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       continue;
     }
 
+    const inlineYt = extractMarkdownYouTubeLinks(line);
     elements.push(
-      <p key={`p-${i}`} className={`my-1 ${bodyColor}`}>
-        {renderInline(line, whiteboardMode, highlightQuery, customInkActive)}
-      </p>
+      <React.Fragment key={`p-${i}`}>
+        <p className={`my-1 ${bodyColor}`}>
+          {renderInline(line, whiteboardMode, highlightQuery, customInkActive)}
+        </p>
+        {inlineYt.map((yt) => (
+          <YouTubeEmbedCard
+            key={`p-yt-${i}-${yt.videoId}`}
+            videoId={yt.videoId}
+            url={yt.url}
+            startSeconds={yt.startSeconds}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+          />
+        ))}
+      </React.Fragment>
     );
     i++;
   }

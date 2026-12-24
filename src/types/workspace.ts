@@ -50,6 +50,8 @@ export interface EditorSettings {
   fontFamily: EditorFontFamily;
   categoryFontSize?: number;
   itemTitleFontSize?: number;
+  tocFontSize?: number;
+  tocWidth?: number;
   writingDirection?: WritingDirection;
   showControlPanel: boolean;
   markColors?: Partial<Record<MarkId, string>>;

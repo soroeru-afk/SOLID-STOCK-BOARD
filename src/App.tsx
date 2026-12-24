@@ -45,7 +45,9 @@ import {
   extractPreviewText,
   getExtension,
   hasHtmlTitleTag,
+  isImagePath,
   isSupportedTextFile,
+  isVideoPath,
   parseFileContent,
   readTextFileSmart,
   sanitizeFileName,
@@ -53,6 +55,7 @@ import {
   serializeFileContent,
   stripExtension,
 } from './lib/markdown';
+import { DroppedPayload } from './lib/folderDrop';
 import { getDict } from './lib/i18n';
 import { kvGet, kvRemove, kvSet, STORAGE_KEYS } from './lib/kvStore';
 import { getMarkLabel, VALID_MARK_IDS } from './lib/marks';
@@ -121,6 +124,8 @@ const DEFAULT_SETTINGS: EditorSettings = {
   fontFamily: 'mono',
   categoryFontSize: 13,
   itemTitleFontSize: 13,
+  tocFontSize: 13,
+  tocWidth: 240,
   writingDirection: 'horizontal',
   showControlPanel: true,
   markColors: {},
@@ -511,19 +516,6 @@ export default function App({ initialWorkspace }: AppProps) {
     },
     [paneWidths, settings.showControlPanel]
   );
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.theme);
-    const themeColorMap: Record<'black' | 'gray' | 'mono', string> = {
-      black: '#090B0E',
-      gray: '#CFCFCF',
-      mono: '#FFFFFF',
-    };
-    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-    if (metaThemeColor) {
-      metaThemeColor.setAttribute('content', themeColorMap[settings.theme]);
-    }
-  }, [settings.theme]);
 
   useEffect(() => {
     if (!themeDropdownOpen) return;
@@ -2070,7 +2062,10 @@ export default function App({ initialWorkspace }: AppProps) {
     for (const file of textFiles) {
       const rawText = await readTextFileSmart(file);
       const ext = getExtension(file.name) ?? 'txt';
-      const safeName = sanitizeFileName(file.name, ext);
+      const safeName =
+        ext === 'html'
+          ? sanitizeHtmlFileName(file.name)
+          : sanitizeFileName(file.name, ext);
       const parsed = parseFileContent(safeName, rawText, file.lastModified);
       const draft: WorkspaceItem = {
         id: `${targetCategory}/${safeName}`,
@@ -2087,6 +2082,162 @@ export default function App({ initialWorkspace }: AppProps) {
         textFiles.length === 1
           ? `IMPORTED: ${lastSaved.fileName}`
           : `IMPORTED: ${textFiles.length} FILES -> ${targetCategory}`
+      );
+    }
+  };
+
+  const importDroppedToCategory = async (
+    categoryName: string | undefined,
+    payload: DroppedPayload
+  ) => {
+    if (!backend) return;
+    if (payload.folders.length === 0) {
+      if (payload.looseFiles.length > 0) {
+        await importStandaloneFiles(payload.looseFiles, categoryName);
+      }
+      return;
+    }
+
+    await flushPendingSave();
+    const existingCats = await backend.listCategories();
+    const ensuredSet = new Set(existingCats.map((c) => c.name));
+    const currentOrder = orderedCategories.map((c) => c.name);
+    const newlyOrdered: string[] = [];
+
+    const ensureCat = async (rawPath: string): Promise<string | null> => {
+      const normalized = normalizeCategoryPath(rawPath);
+      if (!normalized) return null;
+      if (!ensuredSet.has(normalized)) {
+        await backend.createCategory(normalized);
+        for (const anc of getCategoryAncestorPaths(normalized)) {
+          if (!ensuredSet.has(anc)) {
+            ensuredSet.add(anc);
+            if (!currentOrder.includes(anc) && !newlyOrdered.includes(anc)) {
+              newlyOrdered.push(anc);
+            }
+          }
+        }
+        ensuredSet.add(normalized);
+        if (!currentOrder.includes(normalized) && !newlyOrdered.includes(normalized)) {
+          newlyOrdered.push(normalized);
+        }
+      }
+      return normalized;
+    };
+
+    let firstTargetCategory: string | null = null;
+    let firstSavedItem: WorkspaceItem | null = null;
+    let importedFileCount = 0;
+    let importedFolderCount = 0;
+    let importedMediaCount = 0;
+
+    for (const folderTree of payload.folders) {
+      const rootCat = await ensureCat(folderTree.folderName);
+      if (!rootCat) continue;
+      importedFolderCount += 1;
+      if (!firstTargetCategory) {
+        firstTargetCategory = rootCat;
+      }
+
+      for (const subParts of folderTree.subCategoryPaths) {
+        await ensureCat([rootCat, ...subParts].join('/'));
+      }
+
+      for (const entry of folderTree.files) {
+        const targetCat =
+          entry.subCategoryParts.length > 0
+            ? await ensureCat([rootCat, ...entry.subCategoryParts].join('/'))
+            : rootCat;
+        if (!targetCat) continue;
+
+        if (entry.isInAssetsDir && entry.assetsRelativePath) {
+          if (isImagePath(entry.file.name) || isVideoPath(entry.file.name)) {
+            await backend.importMediaAssetExact(
+              targetCat,
+              entry.assetsRelativePath,
+              entry.file
+            );
+            importedMediaCount += 1;
+          }
+          continue;
+        }
+
+        if (isSupportedTextFile(entry.file)) {
+          const rawText = await readTextFileSmart(entry.file);
+          const ext = getExtension(entry.file.name) ?? 'txt';
+          const safeName =
+            ext === 'html'
+              ? sanitizeHtmlFileName(entry.file.name)
+              : sanitizeFileName(entry.file.name, ext);
+          const parsed = parseFileContent(
+            safeName,
+            rawText,
+            entry.file.lastModified
+          );
+          const draft: WorkspaceItem = {
+            id: `${targetCat}/${safeName}`,
+            categoryName: targetCat,
+            ...parsed,
+          };
+          const saved = await backend.saveItem(targetCat, draft);
+          importedFileCount += 1;
+          if (!firstSavedItem && targetCat === firstTargetCategory) {
+            firstSavedItem = saved;
+          } else if (!firstSavedItem) {
+            firstSavedItem = saved;
+          }
+        }
+      }
+    }
+
+    if (payload.looseFiles.length > 0) {
+      const looseTextFiles = payload.looseFiles.filter((f) =>
+        isSupportedTextFile(f)
+      );
+      if (looseTextFiles.length > 0) {
+        const looseTarget =
+          (await ensureCat(
+            categoryName ||
+              firstTargetCategory ||
+              selectedCategory ||
+              categories[0]?.name ||
+              '未整理'
+          )) ?? '未整理';
+        for (const file of looseTextFiles) {
+          const rawText = await readTextFileSmart(file);
+          const ext = getExtension(file.name) ?? 'txt';
+          const safeName =
+            ext === 'html'
+              ? sanitizeHtmlFileName(file.name)
+              : sanitizeFileName(file.name, ext);
+          const parsed = parseFileContent(safeName, rawText, file.lastModified);
+          const draft: WorkspaceItem = {
+            id: `${looseTarget}/${safeName}`,
+            categoryName: looseTarget,
+            ...parsed,
+          };
+          const saved = await backend.saveItem(looseTarget, draft);
+          importedFileCount += 1;
+          if (!firstSavedItem) firstSavedItem = saved;
+        }
+      }
+    }
+
+    if (newlyOrdered.length > 0) {
+      updateCategoryOrderList([...currentOrder, ...newlyOrdered]);
+    }
+
+    const focusCategory = firstSavedItem?.categoryName ?? firstTargetCategory;
+    await refreshWorkspace(backend, focusCategory);
+    if (firstSavedItem) {
+      setSelectedItemId(firstSavedItem.id);
+    }
+
+    if (importedFolderCount > 0) {
+      const mediaPart =
+        importedMediaCount > 0 ? ` / ${importedMediaCount} MEDIA` : '';
+      setPanelStatusMsg(
+        `IMPORTED: ${importedFolderCount} FOLDER(S) / ${importedFileCount} FILE(S)${mediaPart}`
       );
     }
   };
@@ -3334,8 +3485,8 @@ export default function App({ initialWorkspace }: AppProps) {
           onCreateCategory={handleCreateCategory}
           onRenameCategory={handleRenameCategory}
           onDeleteCategories={handleDeleteCategories}
-          onImportTextFilesToCategory={(categoryName, files) =>
-            importStandaloneFiles(files, categoryName)
+          onImportDroppedToCategory={(categoryName, payload) =>
+            importDroppedToCategory(categoryName, payload)
           }
           itemsByCategory={itemsByCategory}
           selectedItemId={selectedItemId}

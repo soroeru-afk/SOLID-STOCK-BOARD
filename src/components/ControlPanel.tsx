@@ -1703,6 +1703,62 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.tocFontSizeLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
+                        {dict.tocFontSizeLabel}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
+                        {settings.tocFontSize ?? 13}PX
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={24}
+                      step={1}
+                      value={settings.tocFontSize ?? 13}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          tocFontSize: Number(e.target.value),
+                        })
+                      }
+                      className="square-slider block w-full"
+                    />
+                  </div>
+
+                  <div className="border border-[var(--border-main)] bg-[var(--bg-input)] px-1.5 py-1.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span
+                        title={dict.tocWidthLabel}
+                        className="min-w-0 truncate text-[var(--text-secondary)]"
+                      >
+                        {dict.tocWidthLabel}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-[var(--text-primary)]">
+                        {settings.tocWidth ?? 240}PX
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={160}
+                      max={520}
+                      step={1}
+                      value={settings.tocWidth ?? 240}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          tocWidth: Number(e.target.value),
+                        })
+                      }
+                      className="square-slider block w-full"
+                    />
+                  </div>
+                </div>
               </div>
             )}
           </>

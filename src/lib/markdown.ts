@@ -1,4 +1,9 @@
 import { ItemStatus, SupportedExtension, WorkspaceItem } from '../types/workspace';
+import {
+  cleanAiSearchArchiveTitle,
+  extractAiSearchArchivePreviewText,
+  isAiSearchArchiveHtml,
+} from './aiSearchArchive';
 
 const VALID_STATUSES: ItemStatus[] = ['未着手', '作業中', '完了'];
 
@@ -163,6 +168,9 @@ export function extractPreviewText(
   }
 
   if (extension === 'html' || looksLikeHtmlContent(body)) {
+    if (isAiSearchArchiveHtml(body)) {
+      return extractAiSearchArchivePreviewText(body);
+    }
     const plain = stripHtmlForSummary(body)
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -266,8 +274,9 @@ export function parseFileContent(
         .replace(/&amp;/gi, '&')
         .replace(/\s+/g, ' ')
         .trim();
-      if (extracted) {
-        title = extracted;
+      const cleaned = cleanAiSearchArchiveTitle(extracted);
+      if (cleaned) {
+        title = cleaned;
       }
     }
   }
@@ -393,6 +402,67 @@ export function extractYouTubeId(rawUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+export interface YouTubeLinkMatch {
+  videoId: string;
+  url: string;
+  startSeconds?: number;
+}
+
+export function parseYouTubeStartSeconds(rawUrl: string): number | undefined {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const rawT =
+      parsed.searchParams.get('t') || parsed.searchParams.get('start') || '';
+    const trimmed = rawT.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    if (/^\d+s?$/.test(trimmed)) {
+      const sec = parseInt(trimmed, 10);
+      return sec > 0 ? sec : undefined;
+    }
+    const hms = trimmed.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+    if (hms && (hms[1] || hms[2] || hms[3])) {
+      const sec =
+        Number(hms[1] || 0) * 3600 +
+        Number(hms[2] || 0) * 60 +
+        Number(hms[3] || 0);
+      return sec > 0 ? sec : undefined;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseYouTubeLink(rawUrl: string): YouTubeLinkMatch | null {
+  const videoId = extractYouTubeId(rawUrl);
+  if (!videoId) return null;
+  const trimmed = rawUrl.trim();
+  return {
+    videoId,
+    url: trimmed,
+    startSeconds: parseYouTubeStartSeconds(trimmed),
+  };
+}
+
+export function extractYouTubeLinksFromText(text: string): YouTubeLinkMatch[] {
+  if (!text || !/youtu\.be|youtube(?:-nocookie)?\.com/i.test(text)) {
+    return [];
+  }
+  const matches: YouTubeLinkMatch[] = [];
+  const seenIds = new Set<string>();
+  const urlRegex = /https?:\/\/[^\s<>()[\]"'「」『』【】、。]+/gi;
+  let m: RegExpExecArray | null;
+  while ((m = urlRegex.exec(text)) !== null) {
+    const cleaned = m[0].replace(/[.,;:!?」』】〉》"'`)]+$/, '');
+    const parsed = parseYouTubeLink(cleaned);
+    if (parsed && !seenIds.has(parsed.videoId)) {
+      seenIds.add(parsed.videoId);
+      matches.push(parsed);
+    }
+  }
+  return matches;
 }
 
 export type StandaloneMediaMatch =

@@ -40,6 +40,11 @@ import {
   getCategoryParent,
   sanitizeCategorySegment,
 } from '../lib/categoryPath';
+import {
+  captureDropEntriesSync,
+  DroppedPayload,
+  resolveCapturedDropPayload,
+} from '../lib/folderDrop';
 
 const CATEGORY_DRAG_MIME = 'application/x-solid-category';
 const CATEGORY_VIEW_STORAGE_KEY = STORAGE_KEYS.CATEGORY_VIEW;
@@ -71,9 +76,9 @@ interface CategoryPaneProps {
   onCreateCategory: (name: string) => Promise<void>;
   onRenameCategory: (oldName: string, newName: string) => Promise<void>;
   onDeleteCategories: (names: string[]) => Promise<void>;
-  onImportTextFilesToCategory: (
+  onImportDroppedToCategory: (
     categoryName: string | undefined,
-    files: File[]
+    payload: DroppedPayload
   ) => Promise<void>;
   itemsByCategory: Record<string, WorkspaceItem[]>;
   selectedItemId: string | null;
@@ -144,7 +149,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   onCreateCategory,
   onRenameCategory,
   onDeleteCategories,
-  onImportTextFilesToCategory,
+  onImportDroppedToCategory,
   itemsByCategory,
   selectedItemId,
   sortItemsList,
@@ -406,6 +411,24 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     draggingCategoryRef.current !== null ||
     Array.from(e.dataTransfer.types || []).includes(CATEGORY_DRAG_MIME);
 
+  const handleExternalDrop = (
+    targetCategory: string | undefined,
+    e: React.DragEvent
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const captured = captureDropEntriesSync(e.dataTransfer);
+    dragCounterRef.current = 0;
+    setIsDraggingFiles(false);
+    setDragOverCategory(null);
+    void (async () => {
+      const payload = await resolveCapturedDropPayload(captured);
+      if (payload.folders.length > 0 || payload.looseFiles.length > 0) {
+        await onImportDroppedToCategory(targetCategory, payload);
+      }
+    })();
+  };
+
   const renderCategoryNode = (
     node: CategoryTreeNode,
     siblingsHaveChildren: boolean
@@ -519,15 +542,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
           }
 
           if (!hasFileTransfer(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          dragCounterRef.current = 0;
-          setIsDraggingFiles(false);
-          setDragOverCategory(null);
-          const files = Array.from(e.dataTransfer.files || []);
-          if (files.length > 0) {
-            void onImportTextFilesToCategory(cat.name, files);
-          }
+          handleExternalDrop(cat.name, e);
         }}
         onDragEnd={() => {
           draggingCategoryRef.current = null;
@@ -973,16 +988,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
       }}
       onDrop={(e) => {
         if (isCategoryDragEvent(e) || !hasFileTransfer(e) || disabled) return;
-        e.preventDefault();
-        e.stopPropagation();
         const target = dragOverCategory ?? undefined;
-        dragCounterRef.current = 0;
-        setIsDraggingFiles(false);
-        setDragOverCategory(null);
-        const files = Array.from(e.dataTransfer.files || []);
-        if (files.length > 0) {
-          void onImportTextFilesToCategory(target, files);
-        }
+        handleExternalDrop(target, e);
       }}
     >
       {/* Row 1: Category Header + LIST/TREE/DROP Switcher + New Button (h-11 = 44px aligned across panes) */}
@@ -1260,6 +1267,13 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
         </div>
       )}
 
+      {isDraggingFiles && (
+        <div className="pointer-events-none flex shrink-0 items-center gap-1.5 border-b border-[var(--accent)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--accent)]">
+          <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{dict.dropFolderOrFilesHint}</span>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--bg-panel)] px-2.5 py-2">
         {categories.length === 0 ? (
           <div className="px-3 py-8 text-center">
@@ -1337,18 +1351,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                     }}
                     onDrop={(e) => {
                       if (!hasFileTransfer(e) || disabled) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      dragCounterRef.current = 0;
-                      setIsDraggingFiles(false);
-                      setDragOverCategory(null);
-                      const files = Array.from(e.dataTransfer.files || []);
-                      if (files.length > 0) {
-                        void onImportTextFilesToCategory(
-                          activeCat.name,
-                          files
-                        );
-                      }
+                      handleExternalDrop(activeCat.name, e);
                     }}
                     className={`flex items-center justify-between border px-2 py-2 transition-colors ${
                       dragOverCategory === activeCat.name

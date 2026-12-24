@@ -4,6 +4,7 @@ import React, {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -19,12 +20,14 @@ import {
   Code2,
   Copy,
   Eraser,
+  ExternalLink,
   Film,
   FolderOpen,
   Heading1,
   Heading2,
   ImagePlus,
   List,
+  ListTree,
   MessageSquare,
   Pause,
   Play,
@@ -34,6 +37,7 @@ import {
   RotateCcw,
   RotateCw,
   Save,
+  Search,
   Square,
   Trash2,
   Type,
@@ -50,6 +54,13 @@ import {
   WorkspaceItem,
 } from '../types/workspace';
 import { MarkdownPreview } from './MarkdownPreview';
+import { AiSearchArchivePreview } from './AiSearchArchivePreview';
+import {
+  DEFAULT_TOC_WIDTH,
+  MAX_TOC_WIDTH,
+  MIN_TOC_WIDTH,
+  PreviewTocPanel,
+} from './PreviewTocPanel';
 import {
   EditorSelectionInfo,
   VisualTextEditor,
@@ -86,6 +97,16 @@ import {
   stripExtension,
 } from '../lib/markdown';
 import {
+  extractMarkdownHeadings,
+  isAiSearchArchiveHtml,
+  MarkdownHeadingItem,
+  parseAiSearchArchive,
+} from '../lib/aiSearchArchive';
+import {
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+} from '../lib/kvStore';
+import {
   cleanAllText,
   cleanWhitespaceAndBreaks,
   formatChatLog,
@@ -110,6 +131,79 @@ import {
   updateLocalEdgeTtsVolume,
 } from '../lib/localEdgeTts';
 import { findMatchRanges } from '../lib/searchHighlight';
+
+const TOC_SIDE_STORAGE_KEY = 'solid-stock-toc-side-v1';
+
+const BLOCK_ANCESTOR_SELECTOR =
+  'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, tr, section, article';
+
+function isInsideTtsIgnore(node: Node, root: HTMLElement): boolean {
+  const el =
+    node.nodeType === Node.ELEMENT_NODE
+      ? (node as Element)
+      : node.parentElement;
+  if (!el) return false;
+  const ignored = el.closest('[data-tts-ignore="true"]');
+  return Boolean(ignored && root.contains(ignored));
+}
+
+function collectReadableDomText(
+  root: HTMLElement,
+  stopNode?: Node | null,
+  stopOffset = 0
+): { fullText: string; clickOffset: number } {
+  if (stopNode && isInsideTtsIgnore(stopNode, root)) {
+    return { fullText: '', clickOffset: -1 };
+  }
+
+  let resolvedStopNode: Node | null = stopNode ?? null;
+  let resolvedStopOffset = stopOffset;
+  if (resolvedStopNode && resolvedStopNode.nodeType === Node.ELEMENT_NODE) {
+    const child = resolvedStopNode.childNodes[stopOffset];
+    if (child) {
+      resolvedStopNode = child;
+      resolvedStopOffset = 0;
+    }
+  }
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let current: Node | null;
+  let buffer = '';
+  let lastBlock: Element | null = null;
+  let clickOffset = -1;
+
+  while ((current = walker.nextNode())) {
+    const textNode = current as Text;
+    if (isInsideTtsIgnore(textNode, root)) continue;
+    const val = textNode.nodeValue ?? '';
+    if (!val) continue;
+
+    const blockEl = textNode.parentElement?.closest(BLOCK_ANCESTOR_SELECTOR) ?? null;
+    if (lastBlock !== null && blockEl !== lastBlock && buffer && !buffer.endsWith('\n')) {
+      buffer += '\n';
+    }
+    lastBlock = blockEl;
+
+    if (clickOffset === -1 && resolvedStopNode) {
+      if (resolvedStopNode === textNode) {
+        clickOffset =
+          buffer.length + Math.max(0, Math.min(resolvedStopOffset, val.length));
+      } else if (
+        resolvedStopNode.nodeType === Node.ELEMENT_NODE &&
+        (resolvedStopNode.contains(textNode) ||
+          (resolvedStopNode.compareDocumentPosition(textNode) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0)
+      ) {
+        clickOffset = buffer.length;
+      }
+    }
+
+    buffer += val;
+  }
+
+  return { fullText: buffer, clickOffset };
+}
 
 export type FindReplaceScope = 'all' | 'selection';
 
@@ -1234,13 +1328,259 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       return 'both';
     };
 
+    const [tocOpen, setTocOpen] = useState<boolean>(false);
+    const [tocSide, setTocSide] = useState<'left' | 'right'>(() =>
+      safeLocalStorageGet(TOC_SIDE_STORAGE_KEY) === 'right' ? 'right' : 'left'
+    );
+    const [tocDragWidth, setTocDragWidth] = useState<number | null>(null);
+    const [isResizingToc, setIsResizingToc] = useState(false);
+    const previewSplitContainerRef = useRef<HTMLDivElement | null>(null);
+    const tocManualOverrideRef = useRef<{
+      itemId: string | null;
+      overridden: boolean;
+    }>({
+      itemId: null,
+      overridden: false,
+    });
+    const [threadFilter, setThreadFilter] = useState('');
+    const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
+    const [activeTocId, setActiveTocId] = useState<string | null>(null);
+
+    const effectiveTocWidth = Math.min(
+      MAX_TOC_WIDTH,
+      Math.max(
+        MIN_TOC_WIDTH,
+        Math.round(tocDragWidth ?? settings.tocWidth ?? DEFAULT_TOC_WIDTH)
+      )
+    );
+
+    const toggleTocOpen = useCallback(() => {
+      tocManualOverrideRef.current = {
+        itemId: item?.id ?? null,
+        overridden: true,
+      };
+      setTocOpen((prev) => !prev);
+    }, [item?.id]);
+
+    const handleCloseToc = useCallback(() => {
+      tocManualOverrideRef.current = {
+        itemId: item?.id ?? null,
+        overridden: true,
+      };
+      setTocOpen(false);
+    }, [item?.id]);
+
+    const handleChangeTocSide = useCallback((nextSide: 'left' | 'right') => {
+      setTocSide(nextSide);
+      safeLocalStorageSet(TOC_SIDE_STORAGE_KEY, nextSide);
+    }, []);
+
+    const handleResetTocWidth = useCallback(() => {
+      setTocDragWidth(null);
+      onUpdateSettings({ tocWidth: DEFAULT_TOC_WIDTH });
+    }, [onUpdateSettings]);
+
+    const startTocResize = useCallback(
+      (e: React.PointerEvent) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startWidth = effectiveTocWidth;
+        const containerWidth =
+          previewSplitContainerRef.current?.clientWidth ?? 800;
+        let latestWidth = startWidth;
+        setIsResizingToc(true);
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+
+        const onMove = (ev: PointerEvent) => {
+          const rawDelta = ev.clientX - startX;
+          const signedDelta = tocSide === 'left' ? rawDelta : -rawDelta;
+          const proposed = startWidth + signedDelta;
+          const maxByPreview = Math.max(
+            MIN_TOC_WIDTH,
+            Math.min(MAX_TOC_WIDTH, containerWidth - 220)
+          );
+          const hardMax =
+            proposed > startWidth
+              ? Math.max(startWidth, maxByPreview)
+              : MAX_TOC_WIDTH;
+          const nextVal = Math.round(
+            Math.min(hardMax, Math.max(MIN_TOC_WIDTH, proposed))
+          );
+          latestWidth = nextVal;
+          setTocDragWidth(nextVal);
+        };
+
+        const onUp = () => {
+          document.body.style.cursor = '';
+          document.body.style.userSelect = '';
+          setIsResizingToc(false);
+          setTocDragWidth(null);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          if (latestWidth !== startWidth) {
+            onUpdateSettings({ tocWidth: latestWidth });
+          }
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      },
+      [effectiveTocWidth, onUpdateSettings, tocSide]
+    );
+
+    const [isEditingCanvasTitle, setIsEditingCanvasTitle] = useState(false);
+
+    useEffect(() => {
+      setIsEditingCanvasTitle(false);
+      setThreadFilter('');
+      setCollapsedTurns({});
+      setActiveTocId(null);
+    }, [item?.id]);
+
+    const archiveDoc = useMemo(() => {
+      if (!item || !isAiSearchArchiveHtml(item.body)) return null;
+      return parseAiSearchArchive(item.body);
+    }, [item?.body]);
+
+    const isAiArchive = Boolean(archiveDoc);
     const writingDirection = settings.writingDirection ?? 'horizontal';
     const isVertical = writingDirection === 'vertical';
     const isHtmlPreviewForItem = Boolean(
       item &&
+        !isAiArchive &&
         (item.extension === 'html' ||
           ((item.extension === 'txt' || item.extension === 'md') &&
             looksLikeHtmlContent(item.body)))
+    );
+
+    const suppressMdDuplicateTitle = Boolean(
+      item &&
+        (viewMode === 'preview' || (viewMode === 'split' && isMdVisualMode)) &&
+        !isVertical &&
+        item.extension === 'md'
+    );
+
+    const markdownHeadings = useMemo(() => {
+      if (!item || item.extension !== 'md' || isHtmlPreviewForItem || isAiArchive) {
+        return [];
+      }
+      return extractMarkdownHeadings(item.body, {
+        suppressDuplicateTitle: suppressMdDuplicateTitle,
+        documentTitle: item.title,
+      });
+    }, [
+      item,
+      isHtmlPreviewForItem,
+      isAiArchive,
+      suppressMdDuplicateTitle,
+    ]);
+
+    const hasTocItems = Boolean(
+      (archiveDoc && archiveDoc.turns.length > 0) ||
+        (!isHtmlPreviewForItem &&
+          item?.extension === 'md' &&
+          markdownHeadings.length > 0)
+    );
+
+    useLayoutEffect(() => {
+      const currentId = item?.id ?? null;
+      if (tocManualOverrideRef.current.itemId !== currentId) {
+        tocManualOverrideRef.current = {
+          itemId: currentId,
+          overridden: false,
+        };
+        setTocOpen(hasTocItems);
+        return;
+      }
+      if (!tocManualOverrideRef.current.overridden) {
+        setTocOpen(hasTocItems);
+      }
+    }, [item?.id, hasTocItems]);
+
+    const visibleArchiveTurns = useMemo(() => {
+      if (!archiveDoc) return [];
+      const q = threadFilter.trim().toLowerCase();
+      if (!q) return archiveDoc.turns;
+      return archiveDoc.turns.filter((t) => t.searchText.includes(q));
+    }, [archiveDoc, threadFilter]);
+
+    const allTurnsCollapsed =
+      visibleArchiveTurns.length > 0 &&
+      visibleArchiveTurns.every((t) => Boolean(collapsedTurns[t.id]));
+
+    const handleToggleAllTurns = useCallback(() => {
+      if (visibleArchiveTurns.length === 0) return;
+      const nextCollapsed = !allTurnsCollapsed;
+      setCollapsedTurns((prev) => {
+        const next = { ...prev };
+        for (const t of visibleArchiveTurns) {
+          next[t.id] = nextCollapsed;
+        }
+        return next;
+      });
+    }, [visibleArchiveTurns, allTurnsCollapsed]);
+
+    const handleToggleSingleTurn = useCallback((turnId: string) => {
+      setCollapsedTurns((prev) => ({
+        ...prev,
+        [turnId]: !prev[turnId],
+      }));
+    }, []);
+
+    const scrollToElementInPreview = useCallback(
+      (selector: string) => {
+        const container = previewScrollRef.current;
+        const contentRoot = previewContentRef.current;
+        if (!container || !contentRoot) return;
+        const targetEl = contentRoot.querySelector<HTMLElement>(selector);
+        if (!targetEl) return;
+        const containerRect = container.getBoundingClientRect();
+        const targetRect = targetEl.getBoundingClientRect();
+        if (isVertical && !isAiArchive && !isHtmlPreviewForItem) {
+          const deltaX = targetRect.right - containerRect.right;
+          container.scrollTo({
+            left: container.scrollLeft + deltaX + 16,
+            behavior: 'smooth',
+          });
+        } else {
+          const nextTop =
+            container.scrollTop + (targetRect.top - containerRect.top) - 12;
+          container.scrollTo({
+            top: Math.max(0, nextTop),
+            behavior: 'smooth',
+          });
+        }
+      },
+      [isVertical, isAiArchive, isHtmlPreviewForItem]
+    );
+
+    const handleSelectArchiveTurn = useCallback(
+      (turnId: string) => {
+        setActiveTocId(turnId);
+        const wasCollapsed = Boolean(collapsedTurns[turnId]);
+        if (wasCollapsed) {
+          setCollapsedTurns((prev) => ({ ...prev, [turnId]: false }));
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              scrollToElementInPreview(`[data-archive-turn-id="${turnId}"]`);
+            });
+          });
+        } else {
+          scrollToElementInPreview(`[data-archive-turn-id="${turnId}"]`);
+        }
+      },
+      [collapsedTurns, scrollToElementInPreview]
+    );
+
+    const handleSelectMarkdownHeading = useCallback(
+      (heading: MarkdownHeadingItem) => {
+        setActiveTocId(heading.id);
+        scrollToElementInPreview(`[data-md-heading-line="${heading.lineIndex}"]`);
+      },
+      [scrollToElementInPreview]
     );
 
     useLayoutEffect(() => {
@@ -1248,22 +1588,28 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       if (!el) return;
       el.scrollTop = 0;
       el.scrollLeft = 0;
-    }, [item?.id, isVertical, viewMode, isHtmlPreviewForItem]);
+    }, [item?.id, isVertical, viewMode, isHtmlPreviewForItem, isAiArchive]);
 
     const {
       state: previewScrollState,
       jumpToStart: jumpPreviewToStart,
       jumpToEnd: jumpPreviewToEnd,
-    } = useScrollEdgeState(previewScrollRef, isVertical && !isHtmlPreviewForItem, [
-      item?.id,
-      item?.body,
-      viewMode,
-      isHtmlPreviewForItem,
-      settings.fontSize,
-      settings.fontWeight,
-      settings.lineHeight,
-      settings.fontFamily,
-    ]);
+    } = useScrollEdgeState(
+      previewScrollRef,
+      isVertical && !isHtmlPreviewForItem && !isAiArchive,
+      [
+        item?.id,
+        item?.body,
+        viewMode,
+        isHtmlPreviewForItem,
+        isAiArchive,
+        threadFilter,
+        settings.fontSize,
+        settings.fontWeight,
+        settings.lineHeight,
+        settings.fontFamily,
+      ]
+    );
 
     const effectiveHighlightQuery =
       panelFindActive && panelFindQuery.trim() ? panelFindQuery : searchQuery;
@@ -1428,6 +1774,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       trimmedSearchQuery,
       viewMode,
       isHtmlPreviewForItem,
+      threadFilter,
+      collapsedTurns,
       hitNavNonce,
       syncSearchHits,
     ]);
@@ -1759,10 +2107,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         : settings.fontFamily === 'meiryo'
         ? 'font-meiryo'
         : '';
-    const isHtmlPreview =
-      item.extension === 'html' ||
-      ((item.extension === 'txt' || item.extension === 'md') &&
-        looksLikeHtmlContent(item.body));
+    const isHtmlPreview = isHtmlPreviewForItem;
 
     const handleStartOrTogglePlay = () => {
       if (isSpeakingRef.current) {
@@ -1772,9 +2117,13 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       let readable = '';
       if (!isHtmlPreview && previewContentRef.current) {
         try {
-          const fullRange = document.createRange();
-          fullRange.selectNodeContents(previewContentRef.current);
-          readable = fullRange.toString();
+          if (isAiArchive) {
+            readable = collectReadableDomText(previewContentRef.current).fullText;
+          } else {
+            const fullRange = document.createRange();
+            fullRange.selectNodeContents(previewContentRef.current);
+            readable = fullRange.toString();
+          }
         } catch {
           readable = '';
         }
@@ -1795,7 +2144,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       const target = e.target as HTMLElement | null;
       if (
         target?.closest(
-          'a, button, input, select, textarea, video, audio, summary, label'
+          'a, button, input, select, textarea, video, audio, summary, label, [data-tts-ignore="true"]'
         )
       ) {
         return;
@@ -1836,6 +2185,19 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       if (!startNode || !container.contains(startNode)) return;
 
       try {
+        if (isAiArchive) {
+          const { fullText, clickOffset } = collectReadableDomText(
+            container,
+            startNode,
+            startOffset
+          );
+          if (clickOffset < 0 || fullText.slice(clickOffset).trim().length === 0) {
+            return;
+          }
+          void speakFromOffset(clickOffset, fullText);
+          return;
+        }
+
         const fullRange = document.createRange();
         fullRange.selectNodeContents(container);
         const fullText = fullRange.toString();
@@ -2184,6 +2546,22 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 </button>
               ))}
             </div>
+
+            {/* Table of Contents Side Panel Toggle */}
+            <button
+              type="button"
+              onClick={toggleTocOpen}
+              title={dict.tocBtnTitle}
+              aria-pressed={tocOpen}
+              className={`flex h-7 items-center gap-1 border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                tocOpen
+                  ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                  : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <ListTree className="h-3.5 w-3.5 shrink-0" />
+              <span>{dict.tocBtn}</span>
+            </button>
           </div>
         </div>
 
@@ -2507,31 +2885,72 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       : 'border-[var(--border-main)] bg-[var(--bg-input)]'
                   }`}
                 >
-                  <input
-                    type="text"
-                    aria-label={dict.titleAria}
-                    value={item.title}
-                    onChange={(e) => onUpdateDraft({ title: e.target.value })}
-                    onBlur={() => {
-                      if (!item.title.trim()) {
-                        const fallback =
-                          item.extension === 'html'
-                            ? stripExtension(item.fileName) || '無題'
-                            : '無題';
-                        onUpdateDraft({ title: fallback });
-                      }
-                    }}
-                    placeholder={dict.titlePlaceholder}
-                    style={{
-                      fontSize: `${Math.max(18, settings.fontSize + 5)}px`,
-                      color: titleInkColor,
-                    }}
-                    className={`min-w-0 flex-1 border-0 bg-transparent p-0 font-bold tracking-tight focus:outline-none ${editorFontClass} ${
-                      isWhiteboard
-                        ? 'text-[#000000] placeholder-[#9CA3AF]'
-                        : 'text-[var(--text-primary)] placeholder-[var(--text-muted)]'
-                    }`}
-                  />
+                  {isEditingCanvasTitle ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      aria-label={dict.titleAria}
+                      value={item.title}
+                      onChange={(e) => onUpdateDraft({ title: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          setIsEditingCanvasTitle(false);
+                        } else if (e.key === 'Escape') {
+                          setIsEditingCanvasTitle(false);
+                        }
+                      }}
+                      onBlur={() => {
+                        setIsEditingCanvasTitle(false);
+                        if (!item.title.trim()) {
+                          const fallback =
+                            item.extension === 'html'
+                              ? stripExtension(item.fileName) || '無題'
+                              : '無題';
+                          onUpdateDraft({ title: fallback });
+                        }
+                      }}
+                      placeholder={dict.titlePlaceholder}
+                      style={{
+                        fontSize: `${Math.max(18, settings.fontSize + 5)}px`,
+                        color: titleInkColor,
+                      }}
+                      className={`min-w-0 flex-1 border-0 bg-transparent p-0 font-bold tracking-tight focus:outline-none ${editorFontClass} ${
+                        isWhiteboard
+                          ? 'text-[#000000] placeholder-[#9CA3AF]'
+                          : 'text-[var(--text-primary)] placeholder-[var(--text-muted)]'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-label={dict.titleAria}
+                      title={item.title || dict.titlePlaceholder}
+                      onClick={() => setIsEditingCanvasTitle(true)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'F2') {
+                          e.preventDefault();
+                          setIsEditingCanvasTitle(true);
+                        }
+                      }}
+                      style={{
+                        fontSize: `${Math.max(18, settings.fontSize + 5)}px`,
+                        color: item.title ? titleInkColor : undefined,
+                      }}
+                      className={`min-w-0 flex-1 cursor-text truncate font-bold tracking-tight ${editorFontClass} ${
+                        item.title
+                          ? isWhiteboard
+                            ? 'text-[#000000]'
+                            : 'text-[var(--text-primary)]'
+                          : isWhiteboard
+                          ? 'text-[#9CA3AF]'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {item.title || dict.titlePlaceholder}
+                    </div>
+                  )}
 
                   {trimmedSearchQuery && (displayedHitCount > 0 || titleMatches) && (
                     <div
@@ -2667,99 +3086,337 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
               )}
 
               {(viewMode === 'preview' || viewMode === 'split') && (
-                <div className="relative flex-1 min-w-0 overflow-hidden">
-                  <div
-                    ref={previewScrollRef}
-                    style={{
-                      writingMode:
-                        isVertical && !isHtmlPreview
-                          ? 'vertical-rl'
-                          : 'horizontal-tb',
-                      textOrientation:
-                        isVertical && !isHtmlPreview ? 'mixed' : undefined,
-                    }}
-                    onScroll={(e) => {
-                      if (
-                        !isHtmlPreview &&
-                        isVertical &&
-                        e.currentTarget.scrollTop !== 0
-                      ) {
-                        e.currentTarget.scrollTop = 0;
-                      }
-                    }}
-                    onWheel={(e) => {
-                      if (isHtmlPreview || !isVertical || e.ctrlKey || e.metaKey || e.shiftKey) return;
-                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
-                        const el = e.currentTarget;
-                        if (el.scrollWidth > el.clientWidth) {
-                          e.preventDefault();
-                          el.scrollLeft -= e.deltaY;
-                        }
-                      }
-                    }}
-                    className={`h-full w-full ${
-                      isHtmlPreview
-                        ? 'overflow-hidden p-0'
-                        : isVertical
-                        ? 'overflow-x-auto overflow-y-hidden p-6'
-                        : 'overflow-y-auto overflow-x-hidden p-6'
-                    } ${
-                      isWhiteboard
-                        ? 'bg-[#FFFFFF] text-[#000000]'
-                        : 'bg-[var(--bg-preview)] text-[var(--text-primary)]'
-                    }`}
-                  >
+                <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+                  {/* Fixed Archive Toolbar (outside scroll container so text never bleeds underneath) */}
+                  {archiveDoc && (
                     <div
-                      ref={previewContentRef}
-                      onClick={handlePreviewClick}
-                      className={
-                        isHtmlPreview
-                          ? 'h-full w-full'
-                          : isVertical
-                          ? 'h-full cursor-pointer'
-                          : 'cursor-pointer'
-                      }
+                      className={`no-print flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[11px] ${
+                        isWhiteboard
+                          ? 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          : 'border-[var(--border-main)] bg-[var(--bg-panel)] text-[var(--text-secondary)]'
+                      }`}
                     >
-                      <MarkdownPreview
-                        content={item.body}
-                        extension={item.extension}
-                        categoryName={item.categoryName}
-                        documentTitle={item.title}
-                        suppressDuplicateTitle={
-                          (viewMode === 'preview' ||
-                            (viewMode === 'split' && isMdVisualMode)) &&
-                          !isVertical &&
-                          item.extension === 'md'
-                        }
-                        whiteboardMode={isWhiteboard}
-                        fontSize={settings.fontSize}
-                        fontWeight={settings.fontWeight ?? 400}
-                        lineHeight={settings.lineHeight}
-                        inkOpacity={settings.inkOpacity ?? 100}
-                        fontFamily={settings.fontFamily}
-                        writingDirection={writingDirection}
-                        visualMarks={visualMarks}
-                        highlightQuery={effectiveHighlightQuery}
-                        dict={dict}
-                        resolveMediaUrl={resolveMediaUrl}
-                        onToggleChecklistLine={handleToggleChecklistLine}
-                        onExpandMedia={(src, kind, caption) =>
-                          setLightbox({ src, kind, caption })
-                        }
-                      />
+                      <div className="flex min-w-0 flex-wrap items-center gap-3">
+                        {archiveDoc.savedAt && (
+                          <span className="font-mono-tabular whitespace-nowrap">
+                            <span className="opacity-70">
+                              {dict.archiveSavedAt}:{' '}
+                            </span>
+                            <strong
+                              className={
+                                isWhiteboard
+                                  ? 'text-[#0F172A]'
+                                  : 'text-[var(--text-primary)]'
+                              }
+                            >
+                              {archiveDoc.savedAt}
+                            </strong>
+                          </span>
+                        )}
+                        <span className="font-mono-tabular whitespace-nowrap">
+                          <strong
+                            className={
+                              isWhiteboard
+                                ? 'text-[#0F172A]'
+                                : 'text-[var(--text-primary)]'
+                            }
+                          >
+                            {threadFilter.trim()
+                              ? `${visibleArchiveTurns.length} / ${archiveDoc.turns.length}`
+                              : archiveDoc.turns.length}
+                          </strong>{' '}
+                          {dict.archiveTurnsUnit}
+                        </span>
+                        {archiveDoc.sourceUrl && (
+                          <a
+                            href={archiveDoc.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={archiveDoc.sourceUrl}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline whitespace-nowrap"
+                          >
+                            <span>{dict.archiveSourceUrl}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <div
+                          className={`flex h-7 items-center border px-2 ${
+                            isWhiteboard
+                              ? 'border-[#CBD5E1] bg-white'
+                              : 'border-[var(--border-main)] bg-[var(--bg-input)]'
+                          }`}
+                        >
+                          <Search className="mr-1.5 h-3 w-3 shrink-0 opacity-60" />
+                          <input
+                            type="text"
+                            value={threadFilter}
+                            onChange={(e) => setThreadFilter(e.target.value)}
+                            placeholder={dict.archiveFilterPlaceholder}
+                            aria-label={dict.archiveFilterPlaceholder}
+                            className={`w-32 sm:w-40 bg-transparent text-[11px] focus:outline-none ${
+                              isWhiteboard
+                                ? 'text-[#0F172A] placeholder-[#94A3B8]'
+                                : 'text-[var(--text-primary)] placeholder-[var(--text-muted)]'
+                            }`}
+                          />
+                          {threadFilter && (
+                            <button
+                              type="button"
+                              onClick={() => setThreadFilter('')}
+                              title={dict.archiveClearFilter}
+                              aria-label={dict.archiveClearFilter}
+                              className="ml-1 opacity-60 hover:opacity-100"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleToggleAllTurns}
+                          disabled={visibleArchiveTurns.length === 0}
+                          className={`h-7 border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
+                            isWhiteboard
+                              ? 'border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F1F5F9]'
+                              : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                          }`}
+                        >
+                          {allTurnsCollapsed
+                            ? dict.archiveExpandAll
+                            : dict.archiveCollapseAll}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  {!isHtmlPreview && (
-                    <ScrollJumpButtons
-                      isVertical={isVertical}
-                      isWhiteboard={isWhiteboard}
-                      state={previewScrollState}
-                      onJumpStart={jumpPreviewToStart}
-                      onJumpEnd={jumpPreviewToEnd}
-                      startTitle={dict.jumpToStartTitle}
-                      endTitle={dict.jumpToEndTitle}
-                    />
                   )}
+
+                  {/* Independent Preview Body + Independent TOC Side Column */}
+                  <div
+                    ref={previewSplitContainerRef}
+                    className="flex flex-1 min-h-0 flex-row overflow-hidden"
+                  >
+                    {tocOpen && tocSide === 'left' && (
+                      <>
+                        <PreviewTocPanel
+                          mode={
+                            archiveDoc
+                              ? 'archive'
+                              : item.extension === 'md' && !isHtmlPreview
+                              ? 'markdown'
+                              : 'empty'
+                          }
+                          side="left"
+                          width={effectiveTocWidth}
+                          fontSize={settings.tocFontSize ?? 13}
+                          turns={visibleArchiveTurns}
+                          headings={markdownHeadings}
+                          activeId={activeTocId}
+                          whiteboardMode={isWhiteboard}
+                          dict={dict}
+                          onChangeSide={handleChangeTocSide}
+                          onChangeFontSize={(size) =>
+                            onUpdateSettings({ tocFontSize: size })
+                          }
+                          onSelectTurn={handleSelectArchiveTurn}
+                          onSelectHeading={handleSelectMarkdownHeading}
+                          onClose={handleCloseToc}
+                        />
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          title={dict.tocResizeTitle}
+                          onPointerDown={startTocResize}
+                          onDoubleClick={handleResetTocWidth}
+                          className={`no-print relative w-px shrink-0 cursor-col-resize transition-colors after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-[''] hover:bg-[var(--accent)] ${
+                            isResizingToc
+                              ? 'bg-[var(--accent)]'
+                              : isWhiteboard
+                              ? 'bg-[#CBD5E1]'
+                              : 'bg-[var(--border-main)]'
+                          }`}
+                        />
+                      </>
+                    )}
+                    <div
+                      className={`relative flex-1 min-w-0 min-h-0 overflow-hidden ${
+                        isResizingToc ? 'pointer-events-none select-none' : ''
+                      }`}
+                    >
+                      <div
+                        ref={previewScrollRef}
+                        style={{
+                          writingMode:
+                            isVertical && !isHtmlPreview && !isAiArchive
+                              ? 'vertical-rl'
+                              : 'horizontal-tb',
+                          textOrientation:
+                            isVertical && !isHtmlPreview && !isAiArchive
+                              ? 'mixed'
+                              : undefined,
+                        }}
+                        onScroll={(e) => {
+                          if (
+                            !isHtmlPreview &&
+                            !isAiArchive &&
+                            isVertical &&
+                            e.currentTarget.scrollTop !== 0
+                          ) {
+                            e.currentTarget.scrollTop = 0;
+                          }
+                        }}
+                        onWheel={(e) => {
+                          if (
+                            isHtmlPreview ||
+                            isAiArchive ||
+                            !isVertical ||
+                            e.ctrlKey ||
+                            e.metaKey ||
+                            e.shiftKey
+                          ) {
+                            return;
+                          }
+                          if (
+                            Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
+                            e.deltaY !== 0
+                          ) {
+                            const el = e.currentTarget;
+                            if (el.scrollWidth > el.clientWidth) {
+                              e.preventDefault();
+                              el.scrollLeft -= e.deltaY;
+                            }
+                          }
+                        }}
+                        className={`h-full w-full ${
+                          isHtmlPreview
+                            ? 'overflow-hidden p-0'
+                            : isVertical && !isAiArchive
+                            ? 'overflow-x-auto overflow-y-hidden p-6'
+                            : 'overflow-y-auto overflow-x-hidden p-6'
+                        } ${
+                          isWhiteboard
+                            ? 'bg-[#FFFFFF] text-[#000000]'
+                            : 'bg-[var(--bg-preview)] text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <div
+                          ref={previewContentRef}
+                          onClick={handlePreviewClick}
+                          className={
+                            isHtmlPreview
+                              ? 'h-full w-full'
+                              : isVertical && !isAiArchive
+                              ? 'h-full cursor-pointer'
+                              : 'cursor-pointer'
+                          }
+                        >
+                          {archiveDoc ? (
+                            <AiSearchArchivePreview
+                              document={archiveDoc}
+                              visibleTurns={visibleArchiveTurns}
+                              categoryName={item.categoryName}
+                              whiteboardMode={isWhiteboard}
+                              fontSize={settings.fontSize}
+                              fontWeight={settings.fontWeight ?? 400}
+                              lineHeight={settings.lineHeight}
+                              inkOpacity={settings.inkOpacity ?? 100}
+                              fontFamily={settings.fontFamily}
+                              writingDirection={writingDirection}
+                              highlightQuery={effectiveHighlightQuery}
+                              threadFilter={threadFilter}
+                              collapsedTurns={collapsedTurns}
+                              onToggleTurn={handleToggleSingleTurn}
+                              dict={dict}
+                              resolveMediaUrl={resolveMediaUrl}
+                              onExpandMedia={(src, kind, caption) =>
+                                setLightbox({ src, kind, caption })
+                              }
+                              onStatusNotify={onStatusNotify}
+                            />
+                          ) : (
+                            <MarkdownPreview
+                              content={item.body}
+                              extension={item.extension}
+                              categoryName={item.categoryName}
+                              documentTitle={item.title}
+                              suppressDuplicateTitle={suppressMdDuplicateTitle}
+                              whiteboardMode={isWhiteboard}
+                              fontSize={settings.fontSize}
+                              fontWeight={settings.fontWeight ?? 400}
+                              lineHeight={settings.lineHeight}
+                              inkOpacity={settings.inkOpacity ?? 100}
+                              fontFamily={settings.fontFamily}
+                              writingDirection={writingDirection}
+                              visualMarks={visualMarks}
+                              highlightQuery={effectiveHighlightQuery}
+                              dict={dict}
+                              resolveMediaUrl={resolveMediaUrl}
+                              onToggleChecklistLine={handleToggleChecklistLine}
+                              onExpandMedia={(src, kind, caption) =>
+                                setLightbox({ src, kind, caption })
+                              }
+                            />
+                          )}
+                        </div>
+                      </div>
+                      {!isHtmlPreview && (
+                        <ScrollJumpButtons
+                          isVertical={isVertical && !isAiArchive}
+                          isWhiteboard={isWhiteboard}
+                          state={previewScrollState}
+                          onJumpStart={jumpPreviewToStart}
+                          onJumpEnd={jumpPreviewToEnd}
+                          startTitle={dict.jumpToStartTitle}
+                          endTitle={dict.jumpToEndTitle}
+                        />
+                      )}
+                    </div>
+
+                    {tocOpen && tocSide === 'right' && (
+                      <>
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          title={dict.tocResizeTitle}
+                          onPointerDown={startTocResize}
+                          onDoubleClick={handleResetTocWidth}
+                          className={`no-print relative w-px shrink-0 cursor-col-resize transition-colors after:absolute after:inset-y-0 after:-left-1.5 after:-right-1.5 after:content-[''] hover:bg-[var(--accent)] ${
+                            isResizingToc
+                              ? 'bg-[var(--accent)]'
+                              : isWhiteboard
+                              ? 'bg-[#CBD5E1]'
+                              : 'bg-[var(--border-main)]'
+                          }`}
+                        />
+                        <PreviewTocPanel
+                          mode={
+                            archiveDoc
+                              ? 'archive'
+                              : item.extension === 'md' && !isHtmlPreview
+                              ? 'markdown'
+                              : 'empty'
+                          }
+                          side="right"
+                          width={effectiveTocWidth}
+                          fontSize={settings.tocFontSize ?? 13}
+                          turns={visibleArchiveTurns}
+                          headings={markdownHeadings}
+                          activeId={activeTocId}
+                          whiteboardMode={isWhiteboard}
+                          dict={dict}
+                          onChangeSide={handleChangeTocSide}
+                          onChangeFontSize={(size) =>
+                            onUpdateSettings({ tocFontSize: size })
+                          }
+                          onSelectTurn={handleSelectArchiveTurn}
+                          onSelectHeading={handleSelectMarkdownHeading}
+                          onClose={handleCloseToc}
+                        />
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
