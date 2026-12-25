@@ -536,3 +536,381 @@ export function detectStandaloneMediaUrl(
 
   return null;
 }
+
+const CJK_SENTINEL_CANDIDATES = [
+  '\uE000',
+  '\uE001',
+  '\uE002',
+  '\uE003',
+  '\uE004',
+  '\uF8FF',
+];
+
+function classifyMarkdownChar(ch: string | null): 0 | 1 | 2 {
+  if (ch === null || /\s/.test(ch)) return 1;
+  if (/\p{P}|\p{S}/u.test(ch)) return 2;
+  return 0;
+}
+
+interface EmphasisToken {
+  offset: number;
+  len: number;
+  remaining: number;
+  nativeOpen: boolean;
+  nativeClose: boolean;
+  canOpen: boolean;
+  canClose: boolean;
+  usedAsOpener: boolean;
+  usedAsCloser: boolean;
+}
+
+function collectInsertionsForScope(
+  tokens: EmphasisToken[],
+  sentinel: string
+): Array<{ index: number; text: string }> {
+  if (tokens.length < 2) return [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const closer = tokens[i];
+    if (!closer.canClose || closer.remaining === 0) continue;
+
+    let j = i - 1;
+    while (j >= 0) {
+      const opener = tokens[j];
+      if (!opener.canOpen || opener.remaining === 0) {
+        j--;
+        continue;
+      }
+
+      if (
+        (opener.canClose || closer.canOpen) &&
+        closer.len % 3 !== 0 &&
+        (opener.len + closer.len) % 3 === 0
+      ) {
+        j--;
+        continue;
+      }
+
+      const used = opener.remaining > 1 && closer.remaining > 1 ? 2 : 1;
+      opener.remaining -= used;
+      closer.remaining -= used;
+      opener.usedAsOpener = true;
+      closer.usedAsCloser = true;
+
+      for (let k = j + 1; k < i; k++) {
+        tokens[k].remaining = 0;
+      }
+
+      if (closer.remaining === 0) {
+        break;
+      }
+      if (opener.remaining === 0) {
+        j--;
+      }
+    }
+  }
+
+  const insertions: Array<{ index: number; text: string }> = [];
+  for (const t of tokens) {
+    if (t.usedAsOpener && !t.nativeOpen) {
+      insertions.push({ index: t.offset + t.len, text: sentinel });
+    }
+    if (t.usedAsCloser && !t.nativeClose) {
+      insertions.push({ index: t.offset, text: sentinel });
+    }
+  }
+  return insertions;
+}
+
+function processParagraphCjkEmphasis(
+  paragraph: string,
+  sentinel: string
+): string {
+  if (!paragraph.includes('*')) return paragraph;
+
+  const scopes: EmphasisToken[][] = [[]];
+  let currentScope = scopes[0];
+  const pushNewScope = () => {
+    if (currentScope.length > 0) {
+      currentScope = [];
+      scopes.push(currentScope);
+    }
+  };
+
+  let idx = 0;
+  const n = paragraph.length;
+
+  while (idx < n) {
+    const isLineStart = idx === 0 || paragraph[idx - 1] === '\n';
+    if (isLineStart) {
+      const lineEnd = paragraph.indexOf('\n', idx);
+      const rawLine =
+        lineEnd === -1 ? paragraph.slice(idx) : paragraph.slice(idx, lineEnd);
+      const cleanLine = rawLine.replace(/\r$/, '');
+
+      // Skip thematic break lines like *** or * * *
+      if (/^[ \t]*(?:\*[ \t]*){3,}$/.test(cleanLine)) {
+        pushNewScope();
+        idx = lineEnd === -1 ? n : lineEnd + 1;
+        continue;
+      }
+
+      // Isolate headings so emphasis doesn't cross heading boundary
+      if (/^[ ]{0,3}#{1,6}(?:[ \t]|$)/.test(cleanLine)) {
+        pushNewScope();
+      }
+    }
+
+    const ch = paragraph[idx];
+
+    // Backslash escape
+    if (ch === '\\' && idx + 1 < n) {
+      idx += 2;
+      continue;
+    }
+
+    // Inline code span (`...`, ``...``, etc.)
+    if (ch === '`') {
+      let tickLen = 1;
+      while (idx + tickLen < n && paragraph[idx + tickLen] === '`') {
+        tickLen++;
+      }
+      let search = idx + tickLen;
+      let closedAt = -1;
+      while (search < n) {
+        if (paragraph[search] === '`') {
+          let closeLen = 1;
+          while (
+            search + closeLen < n &&
+            paragraph[search + closeLen] === '`'
+          ) {
+            closeLen++;
+          }
+          if (closeLen === tickLen) {
+            closedAt = search + closeLen;
+            break;
+          }
+          search += closeLen;
+        } else {
+          search++;
+        }
+      }
+      if (closedAt !== -1) {
+        idx = closedAt;
+        continue;
+      }
+      idx += tickLen;
+      continue;
+    }
+
+    // Skip link/image URL destination: ](...)
+    if (ch === ']' && paragraph[idx + 1] === '(') {
+      let scan = idx + 2;
+      let depth = 1;
+      let valid = false;
+      while (scan < n) {
+        const c = paragraph[scan];
+        if (c === '\\' && scan + 1 < n) {
+          scan += 2;
+          continue;
+        }
+        if (c === '(') depth++;
+        else if (c === ')') {
+          depth--;
+          if (depth === 0) {
+            valid = true;
+            scan++;
+            break;
+          }
+        } else if (c === '\n') {
+          break;
+        }
+        scan++;
+      }
+      if (valid) {
+        idx = scan;
+        continue;
+      }
+    }
+
+    // Skip autolinks like <https://...>
+    if (
+      ch === '<' &&
+      /^<(?:https?:\/\/|mailto:)[^\s<>]+>/i.test(paragraph.slice(idx))
+    ) {
+      const endAngle = paragraph.indexOf('>', idx);
+      if (endAngle !== -1) {
+        idx = endAngle + 1;
+        continue;
+      }
+    }
+
+    // Skip bare URLs so asterisks inside URLs are untouched
+    if (
+      (ch === 'h' || ch === 'H') &&
+      /^https?:\/\/[^\s<>()]+/i.test(paragraph.slice(idx))
+    ) {
+      const urlMatch = paragraph.slice(idx).match(/^https?:\/\/[^\s<>()]+/i);
+      if (urlMatch) {
+        idx += urlMatch[0].length;
+        continue;
+      }
+    }
+
+    // Isolate GFM table cells on pipe-delimited lines
+    if (ch === '|') {
+      pushNewScope();
+      idx++;
+      continue;
+    }
+
+    // Isolate heading boundary at newline
+    if (ch === '\n') {
+      const prevNl = paragraph.lastIndexOf('\n', idx - 1);
+      const prevLine = paragraph.slice(prevNl + 1, idx).replace(/\r$/, '');
+      if (/^[ ]{0,3}#{1,6}(?:[ \t]|$)/.test(prevLine)) {
+        pushNewScope();
+      }
+      idx++;
+      continue;
+    }
+
+    // Collect asterisk delimiter run
+    if (ch === '*') {
+      let len = 1;
+      while (idx + len < n && paragraph[idx + len] === '*') {
+        len++;
+      }
+
+      const prevChar = idx > 0 ? paragraph[idx - 1] : null;
+      const nextChar = idx + len < n ? paragraph[idx + len] : null;
+      const before = classifyMarkdownChar(prevChar);
+      const after = classifyMarkdownChar(nextChar);
+
+      const nativeOpen = after === 0 || (after === 2 && before !== 0);
+      const nativeClose = before === 0 || (before === 2 && after !== 0);
+      const canOpen = nativeOpen || (before === 0 && after === 2);
+      const canClose = nativeClose || (before === 2 && after === 0);
+
+      if (canOpen || canClose) {
+        currentScope.push({
+          offset: idx,
+          len,
+          remaining: len,
+          nativeOpen,
+          nativeClose,
+          canOpen,
+          canClose,
+          usedAsOpener: false,
+          usedAsCloser: false,
+        });
+      }
+
+      idx += len;
+      continue;
+    }
+
+    idx++;
+  }
+
+  const allInsertions: Array<{ index: number; text: string }> = [];
+  for (const scope of scopes) {
+    allInsertions.push(...collectInsertionsForScope(scope, sentinel));
+  }
+
+  if (allInsertions.length === 0) return paragraph;
+
+  allInsertions.sort((a, b) => a.index - b.index);
+  let out = '';
+  let cursor = 0;
+  for (const ins of allInsertions) {
+    if (ins.index > cursor) {
+      out += paragraph.slice(cursor, ins.index);
+    }
+    out += ins.text;
+    cursor = ins.index;
+  }
+  if (cursor < n) {
+    out += paragraph.slice(cursor);
+  }
+  return out;
+}
+
+export function preprocessCjkEmphasis(markdown: string): {
+  text: string;
+  sentinel: string | null;
+} {
+  if (!markdown || !markdown.includes('*')) {
+    return { text: markdown, sentinel: null };
+  }
+
+  const sentinel =
+    CJK_SENTINEL_CANDIDATES.find((c) => !markdown.includes(c)) ?? null;
+  if (!sentinel) {
+    return { text: markdown, sentinel: null };
+  }
+
+  const lines = markdown.split('\n');
+  const outLines: string[] = [];
+  let paragraphLines: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let changed = false;
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    const raw = paragraphLines.join('\n');
+    const processed = processParagraphCjkEmphasis(raw, sentinel);
+    if (processed !== raw) changed = true;
+    outLines.push(processed);
+    paragraphLines = [];
+  };
+
+  for (const line of lines) {
+    const cleanLine = line.replace(/\r$/, '');
+
+    if (fenceChar) {
+      outLines.push(line);
+      const closeMatch = cleanLine.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = cleanLine.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch) {
+      const marker = openMatch[1];
+      const info = openMatch[2];
+      const ch = marker[0] as '`' | '~';
+      if (!(ch === '`' && info.includes('`'))) {
+        flushParagraph();
+        fenceChar = ch;
+        fenceLen = marker.length;
+        outLines.push(line);
+        continue;
+      }
+    }
+
+    if (!cleanLine.trim()) {
+      flushParagraph();
+      outLines.push(line);
+      continue;
+    }
+
+    paragraphLines.push(line);
+  }
+
+  flushParagraph();
+
+  if (!changed) {
+    return { text: markdown, sentinel: null };
+  }
+  return { text: outLines.join('\n'), sentinel };
+}
+

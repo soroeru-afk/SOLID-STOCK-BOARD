@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { Check, ExternalLink, Film, Image as ImageIcon, Square } from 'lucide-react';
 import {
   EditorFontFamily,
@@ -13,6 +15,7 @@ import {
   isVideoPath,
   looksLikeHtmlContent,
   parseYouTubeLink,
+  preprocessCjkEmphasis,
   sanitizeHtmlForPreview,
   YouTubeLinkMatch,
 } from '../lib/markdown';
@@ -276,243 +279,250 @@ const LocalMediaRenderer: React.FC<MediaBlockProps> = ({
   );
 };
 
-function renderPlainSegmentWithYouTubeLinks(
-  text: string,
-  whiteboardMode: boolean,
-  highlightQuery: string,
-  keyPrefix: string
-): React.ReactNode {
-  if (!/youtu\.be|youtube(?:-nocookie)?\.com/i.test(text)) {
-    return renderHighlightedText(text, highlightQuery, whiteboardMode);
-  }
-  const urlRegex = /https?:\/\/[^\s<>()[\]"'「」『』【】、。]+/gi;
-  const parts: React.ReactNode[] = [];
-  let lastIdx = 0;
-  let m: RegExpExecArray | null;
-  let seg = 0;
-
-  while ((m = urlRegex.exec(text)) !== null) {
-    const raw = m[0];
-    const cleaned = raw.replace(/[.,;:!?」』】〉》"'`)]+$/, '');
-    const yt = parseYouTubeLink(cleaned);
-    if (!yt) continue;
-
-    if (m.index > lastIdx) {
-      parts.push(
-        <React.Fragment key={`${keyPrefix}-tx-${seg++}`}>
-          {renderHighlightedText(
-            text.slice(lastIdx, m.index),
-            highlightQuery,
-            whiteboardMode
-          )}
-        </React.Fragment>
-      );
-    }
-
-    parts.push(
-      <a
-        key={`${keyPrefix}-yt-${seg++}`}
-        href={cleaned}
-        target="_blank"
-        rel="noopener noreferrer"
-        className={`underline underline-offset-2 transition-colors break-all ${
-          whiteboardMode
-            ? 'text-[#0F172A] decoration-[#64748B] hover:text-[#B45309]'
-            : 'text-[var(--text-primary)] decoration-[var(--text-muted)] hover:text-[var(--accent)]'
-        }`}
-      >
-        {renderHighlightedText(cleaned, highlightQuery, whiteboardMode)}
-      </a>
-    );
-
-    const trailing = raw.slice(cleaned.length);
-    if (trailing) {
-      parts.push(
-        <React.Fragment key={`${keyPrefix}-tr-${seg++}`}>
-          {renderHighlightedText(trailing, highlightQuery, whiteboardMode)}
-        </React.Fragment>
-      );
-    }
-    lastIdx = m.index + raw.length;
-  }
-
-  if (lastIdx === 0) {
-    return renderHighlightedText(text, highlightQuery, whiteboardMode);
-  }
-  if (lastIdx < text.length) {
-    parts.push(
-      <React.Fragment key={`${keyPrefix}-end-${seg++}`}>
-        {renderHighlightedText(
-          text.slice(lastIdx),
-          highlightQuery,
-          whiteboardMode
-        )}
-      </React.Fragment>
-    );
-  }
-  return parts;
+interface HastNode {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+  position?: {
+    start?: {
+      line?: number;
+    };
+  };
 }
 
-function extractMarkdownYouTubeLinks(text: string): YouTubeLinkMatch[] {
-  if (!text || !/youtu\.be|youtube(?:-nocookie)?\.com/i.test(text)) {
-    return [];
+export function slugifyHeading(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function extractHastText(node: HastNode | undefined): string {
+  if (!node) return '';
+  if (node.type === 'text' && typeof node.value === 'string') {
+    return node.value;
   }
-  const withoutInlineCode = text.replace(/`[^`]+`/g, ' ');
+  if (Array.isArray(node.children)) {
+    return node.children.map((child) => extractHastText(child)).join('');
+  }
+  return '';
+}
+
+function extractHastYouTubeLinks(node: HastNode | undefined): YouTubeLinkMatch[] {
+  if (!node) return [];
   const out: YouTubeLinkMatch[] = [];
   const seenIds = new Set<string>();
 
-  const mdLinkRegex = /\[[^\]]+\]\(([^)]+)\)/g;
-  let linkMatch: RegExpExecArray | null;
-  while ((linkMatch = mdLinkRegex.exec(withoutInlineCode)) !== null) {
-    const parsed = parseYouTubeLink(linkMatch[1].trim());
-    if (parsed && !seenIds.has(parsed.videoId)) {
-      seenIds.add(parsed.videoId);
-      out.push(parsed);
-    }
-  }
+  const visit = (cur: HastNode, insideCode: boolean) => {
+    const nextInsideCode =
+      insideCode ||
+      (cur.type === 'element' &&
+        (cur.tagName === 'code' || cur.tagName === 'pre'));
 
-  for (const yt of extractYouTubeLinksFromText(withoutInlineCode)) {
-    if (!seenIds.has(yt.videoId)) {
-      seenIds.add(yt.videoId);
-      out.push(yt);
+    if (cur.type === 'element' && cur.tagName === 'a') {
+      const href =
+        typeof cur.properties?.href === 'string' ? cur.properties.href.trim() : '';
+      if (href) {
+        const parsed = parseYouTubeLink(href);
+        if (parsed && !seenIds.has(parsed.videoId)) {
+          seenIds.add(parsed.videoId);
+          out.push(parsed);
+        }
+      }
     }
-  }
+
+    if (!nextInsideCode && cur.type === 'text' && typeof cur.value === 'string') {
+      for (const yt of extractYouTubeLinksFromText(cur.value)) {
+        if (!seenIds.has(yt.videoId)) {
+          seenIds.add(yt.videoId);
+          out.push(yt);
+        }
+      }
+    }
+
+    if (Array.isArray(cur.children)) {
+      for (const child of cur.children) {
+        visit(child, nextInsideCode);
+      }
+    }
+  };
+
+  visit(node, false);
   return out;
 }
 
-function renderInline(
-  text: string,
-  whiteboardMode: boolean,
-  highlightQuery = '',
-  customInkActive = false
-): React.ReactNode[] {
-  const tokens: React.ReactNode[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(([^)]+)\))/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
+function hasClassName(node: HastNode | undefined, targetClass: string): boolean {
+  const cls = node?.properties?.className;
+  if (Array.isArray(cls)) {
+    return cls.includes(targetClass);
+  }
+  if (typeof cls === 'string') {
+    return cls.split(/\s+/).includes(targetClass);
+  }
+  return false;
+}
 
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push(
-        <React.Fragment key={`t-${keyIdx++}`}>
-          {renderPlainSegmentWithYouTubeLinks(
-            text.slice(lastIndex, match.index),
-            whiteboardMode,
-            highlightQuery,
-            `t-${keyIdx}`
-          )}
-        </React.Fragment>
-      );
+function findTaskCheckboxInput(node: HastNode | undefined): HastNode | null {
+  if (!node || !Array.isArray(node.children)) return null;
+  for (const child of node.children) {
+    if (
+      child.type === 'element' &&
+      child.tagName === 'input' &&
+      child.properties?.type === 'checkbox'
+    ) {
+      return child;
     }
-    const raw = match[0];
-    if (raw.startsWith('`') && raw.endsWith('`')) {
-      tokens.push(
-        <code
-          key={`c-${keyIdx++}`}
-          className={`border px-1.5 py-0.5 font-mono-tabular text-[0.85em] ${
-            whiteboardMode
-              ? 'border-[#CBD5E1] bg-[#F1F5F9] text-[#0F172A]'
-              : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-          }`}
-        >
-          {renderHighlightedText(
-            raw.slice(1, -1),
-            highlightQuery,
-            whiteboardMode
-          )}
-        </code>
-      );
-    } else if (raw.startsWith('**') && raw.endsWith('**')) {
-      tokens.push(
-        <strong
-          key={`b-${keyIdx++}`}
-          className={`font-semibold ${
-            customInkActive
-              ? 'text-inherit'
-              : whiteboardMode
-              ? 'text-black'
-              : 'text-[var(--text-primary)]'
-          }`}
-        >
-          {renderHighlightedText(
-            raw.slice(2, -2),
-            highlightQuery,
-            whiteboardMode
-          )}
-        </strong>
-      );
-    } else if (raw.startsWith('*') && raw.endsWith('*')) {
-      tokens.push(
-        <em key={`i-${keyIdx++}`} className="italic">
-          {renderHighlightedText(
-            raw.slice(1, -1),
-            highlightQuery,
-            whiteboardMode
-          )}
-        </em>
-      );
-    } else if (raw.startsWith('[')) {
-      const linkMatch = raw.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-      if (linkMatch) {
-        const label = linkMatch[1];
-        const url = linkMatch[2].trim();
-        const isSafeExternal =
-          url.startsWith('https://') ||
-          url.startsWith('http://') ||
-          url.startsWith('mailto:');
-        if (isSafeExternal) {
-          tokens.push(
-            <a
-              key={`a-${keyIdx++}`}
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`underline underline-offset-2 transition-colors ${
-                whiteboardMode
-                  ? 'text-[#0F172A] decoration-[#64748B] hover:text-[#B45309]'
-                  : 'text-[var(--text-primary)] decoration-[var(--text-muted)] hover:text-[var(--accent)]'
-              }`}
-            >
-              {renderHighlightedText(label, highlightQuery, whiteboardMode)}
-            </a>
-          );
+    if (child.type === 'element' && child.tagName === 'p') {
+      const nested = findTaskCheckboxInput(child);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function createStripSentinelPlugin(sentinel: string | null) {
+  return () => (tree: HastNode) => {
+    if (!sentinel) return;
+    const walk = (node: HastNode) => {
+      if (!Array.isArray(node.children)) return;
+      const nextChildren: HastNode[] = [];
+      for (const child of node.children) {
+        if (child.type === 'text' && typeof child.value === 'string') {
+          const cleaned = child.value.includes(sentinel)
+            ? child.value.split(sentinel).join('')
+            : child.value;
+          if (cleaned.length > 0) {
+            child.value = cleaned;
+            nextChildren.push(child);
+          }
         } else {
-          tokens.push(
-            <span key={`s-${keyIdx++}`} className="font-mono-tabular opacity-75">
-              {renderHighlightedText(
-                `${label} (${url})`,
-                highlightQuery,
-                whiteboardMode
-              )}
-            </span>
-          );
+          walk(child);
+          nextChildren.push(child);
         }
-      } else {
-        tokens.push(
-          <React.Fragment key={`r-${keyIdx++}`}>
-            {renderHighlightedText(raw, highlightQuery, whiteboardMode)}
-          </React.Fragment>
-        );
       }
-    }
-    lastIndex = match.index + raw.length;
-  }
+      node.children = nextChildren;
+    };
+    walk(tree);
+  };
+}
 
-  if (lastIndex < text.length) {
-    tokens.push(
-      <React.Fragment key={`tail-${keyIdx++}`}>
-        {renderPlainSegmentWithYouTubeLinks(
-          text.slice(lastIndex),
-          whiteboardMode,
-          highlightQuery,
-          `tail-${keyIdx}`
-        )}
-      </React.Fragment>
-    );
-  }
+function createHeadingSlugAndCodePlugin() {
+  const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+  return () => (tree: HastNode) => {
+    const slugCounts = new Map<string, number>();
+    let headingCounter = 0;
 
-  return tokens;
+    const walk = (node: HastNode) => {
+      if (node.type === 'element' && node.tagName && HEADING_TAGS.has(node.tagName)) {
+        headingCounter += 1;
+        const text = extractHastText(node);
+        const lineNum = node.position?.start?.line;
+        const base =
+          slugifyHeading(text) ||
+          (typeof lineNum === 'number'
+            ? `section-${lineNum - 1}`
+            : `section-${headingCounter}`);
+        const count = slugCounts.get(base) ?? 0;
+        slugCounts.set(base, count + 1);
+        const uniqueId = count === 0 ? base : `${base}-${count}`;
+
+        node.properties = node.properties ?? {};
+        node.properties.id = uniqueId;
+        if (typeof lineNum === 'number') {
+          node.properties['data-md-heading-line'] = lineNum - 1;
+        }
+      }
+
+      if (node.type === 'element' && node.tagName === 'pre' && Array.isArray(node.children)) {
+        for (const child of node.children) {
+          if (child.type === 'element' && child.tagName === 'code') {
+            child.properties = child.properties ?? {};
+            child.properties['data-code-block'] = 'true';
+          }
+        }
+      }
+
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          walk(child);
+        }
+      }
+    };
+
+    walk(tree);
+  };
+}
+
+function createSearchHighlightPlugin(query: string, whiteboardMode: boolean) {
+  const trimmed = query.trim();
+  const hitClass = whiteboardMode
+    ? 'ssb-search-hit ssb-search-hit-wb'
+    : 'ssb-search-hit ssb-search-hit-dark';
+  const SKIP_TAGS = new Set(['mark', 'script', 'style', 'noscript']);
+
+  return () => (tree: HastNode) => {
+    if (!trimmed) return;
+
+    const walk = (node: HastNode) => {
+      if (node.type === 'element' && node.tagName && SKIP_TAGS.has(node.tagName)) {
+        return;
+      }
+      if (!Array.isArray(node.children)) return;
+
+      const nextChildren: HastNode[] = [];
+      for (const child of node.children) {
+        if (child.type === 'text' && typeof child.value === 'string') {
+          const ranges = findMatchRanges(child.value, trimmed);
+          if (ranges.length === 0) {
+            nextChildren.push(child);
+            continue;
+          }
+          let cursor = 0;
+          for (const r of ranges) {
+            if (r.start > cursor) {
+              nextChildren.push({
+                type: 'text',
+                value: child.value.slice(cursor, r.start),
+              });
+            }
+            nextChildren.push({
+              type: 'element',
+              tagName: 'mark',
+              properties: {
+                className: hitClass,
+                'data-search-hit': 'true',
+              },
+              children: [
+                {
+                  type: 'text',
+                  value: child.value.slice(r.start, r.end),
+                },
+              ],
+            });
+            cursor = r.end;
+          }
+          if (cursor < child.value.length) {
+            nextChildren.push({
+              type: 'text',
+              value: child.value.slice(cursor),
+            });
+          }
+        } else {
+          walk(child);
+          nextChildren.push(child);
+        }
+      }
+      node.children = nextChildren;
+    };
+
+    walk(tree);
+  };
 }
 
 function normalizeHeadingForCompare(text: string): string {
@@ -544,6 +554,8 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   onToggleChecklistLine,
   onExpandMedia,
 }) => {
+  const previewRootRef = useRef<HTMLDivElement | null>(null);
+
   const isVertical = writingDirection === 'vertical';
   const normalizedOpacity = Math.min(100, Math.max(30, inkOpacity));
   const customInkActive = normalizedOpacity < 100;
@@ -582,9 +594,535 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       : {}),
   };
 
+  const scrollToAnchor = useCallback((rawHash: string) => {
+    const root = previewRootRef.current;
+    if (!root || !rawHash) return;
+    let decoded = rawHash;
+    try {
+      decoded = decodeURIComponent(rawHash);
+    } catch {
+      decoded = rawHash;
+    }
+
+    const candidates = Array.from(root.querySelectorAll<HTMLElement>('[id]'));
+    const exact = candidates.find(
+      (el) => el.id === decoded || el.id === rawHash
+    );
+    const normalizedTarget = slugifyHeading(decoded);
+    const targetEl =
+      exact ||
+      (normalizedTarget
+        ? candidates.find(
+            (el) =>
+              el.id === normalizedTarget ||
+              slugifyHeading(el.id) === normalizedTarget
+          )
+        : undefined);
+
+    if (!targetEl) return;
+    targetEl.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+      inline: 'nearest',
+    });
+  }, []);
+
   const shouldRenderAsHtml =
     extension === 'html' ||
     ((extension === 'txt' || extension === 'md') && looksLikeHtmlContent(content));
+
+  const { processedContent, suppressedOnly, emphasisSentinel } = useMemo(() => {
+    if (shouldRenderAsHtml || extension === 'json' || extension === 'txt') {
+      return {
+        processedContent: content,
+        suppressedOnly: false,
+        emphasisSentinel: null as string | null,
+      };
+    }
+
+    let next = content;
+    let onlySuppressed = false;
+
+    if (suppressDuplicateTitle && content.trim()) {
+      const lines = content.split(/\r?\n/);
+      let firstNonEmpty = 0;
+      while (firstNonEmpty < lines.length && !lines[firstNonEmpty].trim()) {
+        firstNonEmpty++;
+      }
+      if (firstNonEmpty < lines.length) {
+        const h1Match = lines[firstNonEmpty].match(/^#\s+(.+)$/);
+        if (h1Match) {
+          const normalizedH1 = normalizeHeadingForCompare(h1Match[1]);
+          const normalizedTitle = normalizeHeadingForCompare(documentTitle);
+          if (normalizedTitle && normalizedH1 === normalizedTitle) {
+            lines[firstNonEmpty] = '';
+            next = lines.join('\n');
+            onlySuppressed = !next.trim();
+          }
+        }
+      }
+    }
+
+    if (!next.trim()) {
+      return {
+        processedContent: next,
+        suppressedOnly: onlySuppressed,
+        emphasisSentinel: null as string | null,
+      };
+    }
+
+    const { text, sentinel } = preprocessCjkEmphasis(next);
+    return {
+      processedContent: text,
+      suppressedOnly: onlySuppressed,
+      emphasisSentinel: sentinel,
+    };
+  }, [
+    content,
+    documentTitle,
+    extension,
+    shouldRenderAsHtml,
+    suppressDuplicateTitle,
+  ]);
+
+  const remarkPlugins = useMemo(
+    () =>
+      [[remarkGfm, { singleTilde: false }]] as NonNullable<
+        React.ComponentProps<typeof ReactMarkdown>['remarkPlugins']
+      >,
+    []
+  );
+
+  const rehypePlugins = useMemo(() => {
+    const plugins: unknown[] = [];
+    if (emphasisSentinel) {
+      plugins.push(createStripSentinelPlugin(emphasisSentinel));
+    }
+    plugins.push(createHeadingSlugAndCodePlugin());
+    if (highlightQuery.trim()) {
+      plugins.push(createSearchHighlightPlugin(highlightQuery, whiteboardMode));
+    }
+    return plugins as NonNullable<
+      React.ComponentProps<typeof ReactMarkdown>['rehypePlugins']
+    >;
+  }, [emphasisSentinel, highlightQuery, whiteboardMode]);
+
+  const markdownComponents = useMemo<Components>(() => {
+    const makeHeading = (
+      Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6',
+      cls: string
+    ) => {
+      const HeadingComponent = ({
+        node: _node,
+        children,
+        className: _className,
+        ...rest
+      }: React.ComponentPropsWithoutRef<'h1'> & { node?: HastNode }) => (
+        <Tag {...rest} className={`${cls} scroll-mt-3`}>
+          {children}
+        </Tag>
+      );
+      return HeadingComponent;
+    };
+
+    const linkClass = `underline underline-offset-2 transition-colors ${
+      whiteboardMode
+        ? 'text-[#0F172A] decoration-[#64748B] hover:text-[#B45309]'
+        : 'text-[var(--text-primary)] decoration-[var(--text-muted)] hover:text-[var(--accent)]'
+    }`;
+
+    return {
+      h1: makeHeading(
+        'h1',
+        `mt-4 mb-2 border-b ${borderClass} pb-1.5 text-[1.3em] font-bold ${bodyColor}`
+      ),
+      h2: makeHeading('h2', `mt-3.5 mb-1.5 text-[1.12em] font-semibold ${bodyColor}`),
+      h3: makeHeading('h3', `mt-3 mb-1 text-[1em] font-semibold ${bodyColor}`),
+      h4: makeHeading('h4', `mt-3 mb-1 text-[1em] font-semibold ${bodyColor}`),
+      h5: makeHeading('h5', `mt-2.5 mb-1 text-[0.95em] font-semibold ${bodyColor}`),
+      h6: makeHeading('h6', `mt-2.5 mb-1 text-[0.92em] font-semibold ${bodyColor}`),
+      p: ({ node, children }) => {
+        const hastNode = node as unknown as HastNode | undefined;
+        const elementChildren = (hastNode?.children ?? []).filter(
+          (c) => !(c.type === 'text' && (!c.value || !c.value.trim()))
+        );
+        if (
+          elementChildren.length === 1 &&
+          elementChildren[0].type === 'element' &&
+          elementChildren[0].tagName === 'img'
+        ) {
+          return <>{children}</>;
+        }
+
+        const plainText = extractHastText(hastNode).trim();
+        if (plainText && !/\s/.test(plainText)) {
+          const standalone = detectStandaloneMediaUrl(plainText);
+          if (standalone) {
+            if (standalone.kind === 'youtube') {
+              return (
+                <YouTubeEmbedCard
+                  videoId={standalone.videoId}
+                  url={standalone.url}
+                  whiteboardMode={whiteboardMode}
+                  dict={dict}
+                />
+              );
+            }
+            return (
+              <LocalMediaRenderer
+                alt=""
+                src={standalone.url}
+                categoryName={categoryName}
+                whiteboardMode={whiteboardMode}
+                dict={dict}
+                resolveMediaUrl={resolveMediaUrl}
+                onExpandMedia={onExpandMedia}
+              />
+            );
+          }
+        }
+
+        const hasImgChild = (hastNode?.children ?? []).some(
+          (c) => c.type === 'element' && c.tagName === 'img'
+        );
+        const ytLinks = extractHastYouTubeLinks(hastNode);
+
+        return (
+          <>
+            {hasImgChild ? (
+              <div className={`my-2 ${bodyColor}`}>{children}</div>
+            ) : (
+              <p className={`my-2 ${bodyColor}`}>{children}</p>
+            )}
+            {ytLinks.map((yt) => (
+              <YouTubeEmbedCard
+                key={`p-yt-${yt.videoId}`}
+                videoId={yt.videoId}
+                url={yt.url}
+                startSeconds={yt.startSeconds}
+                whiteboardMode={whiteboardMode}
+                dict={dict}
+              />
+            ))}
+          </>
+        );
+      },
+      a: ({ node: _node, href, children }) => {
+        const rawHref = (href ?? '').trim();
+        if (rawHref.startsWith('#')) {
+          return (
+            <a
+              href={rawHref}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                scrollToAnchor(rawHref.slice(1));
+              }}
+              className={linkClass}
+            >
+              {children}
+            </a>
+          );
+        }
+
+        const isSafeExternal =
+          /^https?:\/\//i.test(rawHref) || /^mailto:/i.test(rawHref);
+        if (isSafeExternal) {
+          return (
+            <a
+              href={rawHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={linkClass}
+            >
+              {children}
+            </a>
+          );
+        }
+
+        return (
+          <span className="font-mono-tabular opacity-75">
+            {children}
+            {rawHref ? ` (${rawHref})` : ''}
+          </span>
+        );
+      },
+      img: ({ node: _node, src, alt }) => {
+        const mediaSrc = (src ?? '').trim();
+        const mediaAlt = alt ?? '';
+        if (!mediaSrc) return null;
+        const ytId = extractYouTubeId(mediaSrc);
+        if (ytId) {
+          return (
+            <YouTubeEmbedCard
+              videoId={ytId}
+              url={mediaSrc}
+              alt={mediaAlt}
+              whiteboardMode={whiteboardMode}
+              dict={dict}
+            />
+          );
+        }
+        return (
+          <LocalMediaRenderer
+            alt={mediaAlt}
+            src={mediaSrc}
+            categoryName={categoryName}
+            whiteboardMode={whiteboardMode}
+            dict={dict}
+            resolveMediaUrl={resolveMediaUrl}
+            onExpandMedia={onExpandMedia}
+          />
+        );
+      },
+      pre: ({ node, children }) => {
+        const hastNode = node as unknown as HastNode | undefined;
+        let lang = '';
+        const codeChild = hastNode?.children?.find(
+          (c) => c.type === 'element' && c.tagName === 'code'
+        );
+        const codeCls = codeChild?.properties?.className;
+        if (Array.isArray(codeCls)) {
+          const langClass = codeCls.find(
+            (c): c is string => typeof c === 'string' && c.startsWith('language-')
+          );
+          if (langClass) lang = langClass.slice('language-'.length);
+        } else if (typeof codeCls === 'string' && codeCls.startsWith('language-')) {
+          lang = codeCls.slice('language-'.length);
+        }
+
+        return (
+          <div className={`my-3 overflow-hidden border ${codeBoxClass}`}>
+            {lang && (
+              <div className={`border-b ${borderClass} px-3 py-1 font-mono-tabular text-[11px] ${mutedColor}`}>
+                {lang}
+              </div>
+            )}
+            <pre
+              className={`p-3.5 font-mono-tabular text-[0.88em] leading-relaxed ${
+                isVertical
+                  ? 'whitespace-pre-wrap break-words'
+                  : 'overflow-x-auto'
+              }`}
+            >
+              {children}
+            </pre>
+          </div>
+        );
+      },
+      code: ({ node, children, className: _className, ...rest }) => {
+        const hastNode = node as unknown as HastNode | undefined;
+        const isBlockCode =
+          hastNode?.properties?.['data-code-block'] === 'true' ||
+          (rest as Record<string, unknown>)['data-code-block'] === 'true';
+        if (isBlockCode) {
+          return <code>{children}</code>;
+        }
+        return (
+          <code
+            className={`border px-1.5 py-0.5 font-mono-tabular text-[0.85em] ${
+              whiteboardMode
+                ? 'border-[#CBD5E1] bg-[#F1F5F9] text-[#0F172A]'
+                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+            }`}
+          >
+            {children}
+          </code>
+        );
+      },
+      blockquote: ({ children }) => (
+        <blockquote
+          className={`my-3 border px-4 py-2.5 [&>p]:my-1 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 ${
+            whiteboardMode
+              ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]'
+              : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+          }`}
+        >
+          {children}
+        </blockquote>
+      ),
+      hr: () => <hr className={`my-4 border-0 border-t ${borderClass}`} />,
+      ul: ({ node, children }) => {
+        const hastNode = node as unknown as HastNode | undefined;
+        const isTaskList = hasClassName(hastNode, 'contains-task-list');
+        return (
+          <ul
+            className={`my-2 ${
+              isTaskList ? 'space-y-0.5 pl-0 list-none' : 'space-y-1 pl-5 list-disc'
+            } ${bodyColor}`}
+          >
+            {children}
+          </ul>
+        );
+      },
+      ol: ({ children }) => (
+        <ol className={`my-2 space-y-1 pl-5 list-decimal ${bodyColor}`}>
+          {children}
+        </ol>
+      ),
+      li: ({ node, children }) => {
+        const hastNode = node as unknown as HastNode | undefined;
+        if (hasClassName(hastNode, 'task-list-item')) {
+          const checkboxInput = findTaskCheckboxInput(hastNode);
+          const checked = Boolean(checkboxInput?.properties?.checked);
+          const lineIndex =
+            typeof hastNode?.position?.start?.line === 'number'
+              ? hastNode.position.start.line - 1
+              : -1;
+          const ytLinks = extractHastYouTubeLinks(hastNode);
+
+          return (
+            <li className="list-none my-1">
+              <div
+                className={`flex w-full items-start gap-2.5 px-1 py-1 text-left transition-colors ${
+                  whiteboardMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  onClick={() => {
+                    if (lineIndex >= 0) onToggleChecklistLine?.(lineIndex);
+                  }}
+                  className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center border ${
+                    checked
+                      ? 'border-[#D97706] bg-[#D97706] text-[#090B0E]'
+                      : whiteboardMode
+                      ? 'border-[#64748B] bg-white text-transparent'
+                      : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
+                  }`}
+                >
+                  {checked ? (
+                    <Check className="h-3 w-3 stroke-[2.5]" />
+                  ) : (
+                    <Square className="h-3 w-3 opacity-0" />
+                  )}
+                </button>
+                <span
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement | null)?.closest('a')) return;
+                    if (lineIndex >= 0) onToggleChecklistLine?.(lineIndex);
+                  }}
+                  className={`min-w-0 flex-1 cursor-pointer [&>p]:inline [&>p]:m-0 ${
+                    checked ? `${mutedColor} line-through` : bodyColor
+                  }`}
+                >
+                  {children}
+                </span>
+              </div>
+              {ytLinks.map((yt) => (
+                <YouTubeEmbedCard
+                  key={`chk-yt-${lineIndex}-${yt.videoId}`}
+                  videoId={yt.videoId}
+                  url={yt.url}
+                  startSeconds={yt.startSeconds}
+                  whiteboardMode={whiteboardMode}
+                  dict={dict}
+                />
+              ))}
+            </li>
+          );
+        }
+
+        const hasDirectParagraph = (hastNode?.children ?? []).some(
+          (c) => c.type === 'element' && c.tagName === 'p'
+        );
+        const ytLinks = hasDirectParagraph ? [] : extractHastYouTubeLinks(hastNode);
+
+        return (
+          <li>
+            {children}
+            {ytLinks.map((yt) => (
+              <YouTubeEmbedCard
+                key={`li-yt-${yt.videoId}`}
+                videoId={yt.videoId}
+                url={yt.url}
+                startSeconds={yt.startSeconds}
+                whiteboardMode={whiteboardMode}
+                dict={dict}
+              />
+            ))}
+          </li>
+        );
+      },
+      input: ({ type, ...rest }) => {
+        if (type === 'checkbox') {
+          return null;
+        }
+        return <input type={type} {...rest} />;
+      },
+      strong: ({ children }) => (
+        <strong
+          className={`font-semibold ${
+            customInkActive
+              ? 'text-inherit'
+              : whiteboardMode
+              ? 'text-black'
+              : 'text-[var(--text-primary)]'
+          }`}
+        >
+          {children}
+        </strong>
+      ),
+      em: ({ children }) => <em className="italic">{children}</em>,
+      del: ({ children }) => <del className="line-through opacity-75">{children}</del>,
+      table: ({ children }) => (
+        <div className={`my-3 max-w-full overflow-x-auto border ${borderClass}`}>
+          <table className="w-full border-collapse text-left text-[0.92em]">
+            {children}
+          </table>
+        </div>
+      ),
+      thead: ({ children }) => (
+        <thead
+          className={
+            whiteboardMode
+              ? 'bg-[#F1F5F9] text-[#0F172A]'
+              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+          }
+        >
+          {children}
+        </thead>
+      ),
+      tbody: ({ children }) => <tbody>{children}</tbody>,
+      tr: ({ children }) => (
+        <tr className={`border-t first:border-t-0 ${borderClass}`}>
+          {children}
+        </tr>
+      ),
+      th: ({ children, style }) => (
+        <th
+          style={style}
+          className={`border-b border-r last:border-r-0 px-3 py-1.5 font-semibold ${borderClass}`}
+        >
+          {children}
+        </th>
+      ),
+      td: ({ children, style }) => (
+        <td
+          style={style}
+          className={`border-r last:border-r-0 px-3 py-1.5 align-top ${borderClass}`}
+        >
+          {children}
+        </td>
+      ),
+    };
+  }, [
+    whiteboardMode,
+    borderClass,
+    bodyColor,
+    codeBoxClass,
+    mutedColor,
+    customInkActive,
+    isVertical,
+    categoryName,
+    dict,
+    resolveMediaUrl,
+    onToggleChecklistLine,
+    onExpandMedia,
+    scrollToAnchor,
+  ]);
 
   if (shouldRenderAsHtml) {
     if (!content.trim()) {
@@ -902,359 +1440,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     );
   }
 
-  const lines = content.split(/\r?\n/);
-  const elements: React.ReactNode[] = [];
-  let i = 0;
-
-  if (suppressDuplicateTitle) {
-    let firstNonEmpty = 0;
-    while (firstNonEmpty < lines.length && !lines[firstNonEmpty].trim()) {
-      firstNonEmpty++;
-    }
-    if (firstNonEmpty < lines.length) {
-      const h1Match = lines[firstNonEmpty].match(/^#\s+(.+)$/);
-      if (h1Match) {
-        const normalizedH1 = normalizeHeadingForCompare(h1Match[1]);
-        const normalizedTitle = normalizeHeadingForCompare(documentTitle);
-        if (normalizedTitle && normalizedH1 === normalizedTitle) {
-          i = firstNonEmpty + 1;
-          while (i < lines.length && !lines[i].trim()) {
-            i++;
-          }
-        }
-      }
-    }
-  }
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (line.trimStart().startsWith('```')) {
-      const lang = line.trim().slice(3).trim();
-      const codeLines: string[] = [];
-      const startIdx = i;
-      i++;
-      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      i++;
-      elements.push(
-        <div key={`code-${startIdx}`} className={`my-3 overflow-hidden border ${codeBoxClass}`}>
-          {lang && (
-            <div className={`border-b ${borderClass} px-3 py-1 font-mono-tabular text-[11px] ${mutedColor}`}>
-              {lang}
-            </div>
-          )}
-          <pre
-            className={`p-3.5 font-mono-tabular text-[0.88em] leading-relaxed ${
-              isVertical
-                ? 'whitespace-pre-wrap break-words'
-                : 'overflow-x-auto'
-            }`}
-          >
-            <code>
-              {renderHighlightedText(
-                codeLines.join('\n'),
-                highlightQuery,
-                whiteboardMode
-              )}
-            </code>
-          </pre>
-        </div>
-      );
-      continue;
-    }
-
-    const mediaMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-    if (mediaMatch) {
-      const mediaAlt = mediaMatch[1];
-      const mediaSrc = mediaMatch[2].trim();
-      const ytId = extractYouTubeId(mediaSrc);
-      if (ytId) {
-        elements.push(
-          <YouTubeEmbedCard
-            key={`yt-md-${i}`}
-            videoId={ytId}
-            url={mediaSrc}
-            alt={mediaAlt}
-            whiteboardMode={whiteboardMode}
-            dict={dict}
-          />
-        );
-      } else {
-        elements.push(
-          <LocalMediaRenderer
-            key={`media-${i}`}
-            alt={mediaAlt}
-            src={mediaSrc}
-            categoryName={categoryName}
-            whiteboardMode={whiteboardMode}
-            dict={dict}
-            resolveMediaUrl={resolveMediaUrl}
-            onExpandMedia={onExpandMedia}
-          />
-        );
-      }
-      i++;
-      continue;
-    }
-
-    const standaloneMedia = detectStandaloneMediaUrl(line);
-    if (standaloneMedia) {
-      if (standaloneMedia.kind === 'youtube') {
-        elements.push(
-          <YouTubeEmbedCard
-            key={`yt-url-${i}`}
-            videoId={standaloneMedia.videoId}
-            url={standaloneMedia.url}
-            whiteboardMode={whiteboardMode}
-            dict={dict}
-          />
-        );
-      } else {
-        elements.push(
-          <LocalMediaRenderer
-            key={`url-media-${i}`}
-            alt=""
-            src={standaloneMedia.url}
-            categoryName={categoryName}
-            whiteboardMode={whiteboardMode}
-            dict={dict}
-            resolveMediaUrl={resolveMediaUrl}
-            onExpandMedia={onExpandMedia}
-          />
-        );
-      }
-      i++;
-      continue;
-    }
-
-    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
-    if (hMatch) {
-      const level = hMatch[1].length;
-      const text = hMatch[2];
-      const cls =
-        level === 1
-          ? `mt-4 mb-2 border-b ${borderClass} pb-1.5 text-[1.3em] font-bold ${bodyColor}`
-          : level === 2
-          ? `mt-3.5 mb-1.5 text-[1.12em] font-semibold ${bodyColor}`
-          : `mt-3 mb-1 text-[1em] font-semibold ${bodyColor}`;
-      elements.push(
-        <div key={`h-${i}`} data-md-heading-line={i} className={cls}>
-          {renderInline(text, whiteboardMode, highlightQuery, customInkActive)}
-        </div>
-      );
-      i++;
-      continue;
-    }
-
-    if (/^---+$/.test(line.trim())) {
-      elements.push(<hr key={`hr-${i}`} className={`my-4 ${borderClass}`} />);
-      i++;
-      continue;
-    }
-
-    if (line.startsWith('> ')) {
-      const quoteLines: string[] = [];
-      const startIdx = i;
-      while (i < lines.length && lines[i].startsWith('> ')) {
-        quoteLines.push(lines[i].slice(2));
-        i++;
-      }
-      const quoteYt = extractMarkdownYouTubeLinks(quoteLines.join('\n'));
-      elements.push(
-        <React.Fragment key={`bq-${startIdx}`}>
-          <blockquote
-            className={`my-3 border px-4 py-2.5 ${
-              whiteboardMode
-                ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]'
-                : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-            }`}
-          >
-            {quoteLines.map((q, idx) => (
-              <p key={idx}>
-                {renderInline(q, whiteboardMode, highlightQuery, customInkActive)}
-              </p>
-            ))}
-          </blockquote>
-          {quoteYt.map((yt) => (
-            <YouTubeEmbedCard
-              key={`bq-yt-${startIdx}-${yt.videoId}`}
-              videoId={yt.videoId}
-              url={yt.url}
-              startSeconds={yt.startSeconds}
-              whiteboardMode={whiteboardMode}
-              dict={dict}
-            />
-          ))}
-        </React.Fragment>
-      );
-      continue;
-    }
-
-    const checkMatch = line.match(/^(\s*)[-*]\s+\[([ xX])\]\s+(.*)$/);
-    if (checkMatch) {
-      const lineIdx = i;
-      const checked = checkMatch[2].toLowerCase() === 'x';
-      const label = checkMatch[3];
-      const checkYt = extractMarkdownYouTubeLinks(label);
-      elements.push(
-        <React.Fragment key={`chk-${lineIdx}`}>
-          <button
-            type="button"
-            onClick={() => onToggleChecklistLine?.(lineIdx)}
-            className={`my-1 flex w-full items-start gap-2.5 px-1 py-1 text-left transition-colors ${
-              whiteboardMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            <span
-              className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center border ${
-                checked
-                  ? 'border-[#D97706] bg-[#D97706] text-[#090B0E]'
-                  : whiteboardMode
-                  ? 'border-[#64748B] bg-white text-transparent'
-                  : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
-              }`}
-            >
-              {checked ? (
-                <Check className="h-3 w-3 stroke-[2.5]" />
-              ) : (
-                <Square className="h-3 w-3 opacity-0" />
-              )}
-            </span>
-            <span
-              className={
-                checked ? `${mutedColor} line-through` : bodyColor
-              }
-            >
-              {renderInline(label, whiteboardMode, highlightQuery, customInkActive)}
-            </span>
-          </button>
-          {checkYt.map((yt) => (
-            <YouTubeEmbedCard
-              key={`chk-yt-${lineIdx}-${yt.videoId}`}
-              videoId={yt.videoId}
-              url={yt.url}
-              startSeconds={yt.startSeconds}
-              whiteboardMode={whiteboardMode}
-              dict={dict}
-            />
-          ))}
-        </React.Fragment>
-      );
-      i++;
-      continue;
-    }
-
-    const ulMatch = line.match(/^(\s*)[-*]\s+(.+)$/);
-    if (ulMatch) {
-      const startIdx = i;
-      const listItems: string[] = [];
-      while (i < lines.length) {
-        const m = lines[i].match(/^(\s*)[-*]\s+(.+)$/);
-        if (!m || /^(\s*)[-*]\s+\[[ xX]\]/.test(lines[i])) break;
-        listItems.push(m[2]);
-        i++;
-      }
-      const ulYt = extractMarkdownYouTubeLinks(listItems.join('\n'));
-      elements.push(
-        <React.Fragment key={`ul-${startIdx}`}>
-          <ul className={`my-2 space-y-1 pl-5 list-disc ${bodyColor}`}>
-            {listItems.map((itemText, idx) => (
-              <li key={idx}>
-                {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
-              </li>
-            ))}
-          </ul>
-          {ulYt.map((yt) => (
-            <YouTubeEmbedCard
-              key={`ul-yt-${startIdx}-${yt.videoId}`}
-              videoId={yt.videoId}
-              url={yt.url}
-              startSeconds={yt.startSeconds}
-              whiteboardMode={whiteboardMode}
-              dict={dict}
-            />
-          ))}
-        </React.Fragment>
-      );
-      continue;
-    }
-
-    const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
-    if (olMatch) {
-      const startIdx = i;
-      const listItems: string[] = [];
-      while (i < lines.length) {
-        const m = lines[i].match(/^\s*\d+\.\s+(.+)$/);
-        if (!m) break;
-        listItems.push(m[1]);
-        i++;
-      }
-      const olYt = extractMarkdownYouTubeLinks(listItems.join('\n'));
-      elements.push(
-        <React.Fragment key={`ol-${startIdx}`}>
-          <ol className={`my-2 space-y-1 pl-5 list-decimal ${bodyColor}`}>
-            {listItems.map((itemText, idx) => (
-              <li key={idx}>
-                {renderInline(itemText, whiteboardMode, highlightQuery, customInkActive)}
-              </li>
-            ))}
-          </ol>
-          {olYt.map((yt) => (
-            <YouTubeEmbedCard
-              key={`ol-yt-${startIdx}-${yt.videoId}`}
-              videoId={yt.videoId}
-              url={yt.url}
-              startSeconds={yt.startSeconds}
-              whiteboardMode={whiteboardMode}
-              dict={dict}
-            />
-          ))}
-        </React.Fragment>
-      );
-      continue;
-    }
-
-    if (!line.trim()) {
-      elements.push(
-        <div key={`sp-${i}`} className={isVertical ? 'w-2.5' : 'h-2.5'} />
-      );
-      i++;
-      continue;
-    }
-
-    const inlineYt = extractMarkdownYouTubeLinks(line);
-    elements.push(
-      <React.Fragment key={`p-${i}`}>
-        <p className={`my-1 ${bodyColor}`}>
-          {renderInline(line, whiteboardMode, highlightQuery, customInkActive)}
-        </p>
-        {inlineYt.map((yt) => (
-          <YouTubeEmbedCard
-            key={`p-yt-${i}-${yt.videoId}`}
-            videoId={yt.videoId}
-            url={yt.url}
-            startSeconds={yt.startSeconds}
-            whiteboardMode={whiteboardMode}
-            dict={dict}
-          />
-        ))}
-      </React.Fragment>
-    );
-    i++;
-  }
-
-  if (elements.length === 0) {
-    if (suppressDuplicateTitle && content.trim()) {
-      return (
-        <div
-          className={`space-y-0.5 ${isVertical ? 'h-full' : ''} ${fontClass}`}
-          style={textStyle}
-        />
-      );
-    }
+  if (!content.trim()) {
     return (
       <p className={`text-sm ${isVertical ? 'h-full' : ''} ${mutedColor}`} style={textStyle}>
         エディタに入力するか、画像・動画をドラッグ＆ドロップしてください。
@@ -1262,12 +1448,28 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     );
   }
 
+  if (suppressedOnly) {
+    return (
+      <div
+        className={`space-y-0.5 ${isVertical ? 'h-full' : ''} ${fontClass}`}
+        style={textStyle}
+      />
+    );
+  }
+
   return (
     <div
+      ref={previewRootRef}
       className={`space-y-0.5 ${isVertical ? 'h-full' : ''} ${fontClass}`}
       style={textStyle}
     >
-      {elements}
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={markdownComponents}
+      >
+        {processedContent}
+      </ReactMarkdown>
     </div>
   );
 };
