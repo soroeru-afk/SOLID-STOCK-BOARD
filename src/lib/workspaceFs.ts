@@ -870,25 +870,35 @@ export async function createVirtualBackend(): Promise<WorkspaceBackend> {
     async listCategories(): Promise<CategoryEntry[]> {
       const tx = db.transaction(['categories', 'files'], 'readonly');
       const catsReq = tx.objectStore('categories').getAll();
-      const filesReq = tx.objectStore('files').getAll();
+      const fileKeyCursorReq = tx.objectStore('files').index('categoryName').openKeyCursor();
 
-      const [cats, files] = await Promise.all([
+      const countMap = new Map<string, number>();
+
+      const [cats] = await Promise.all([
         new Promise<Array<{ name: string }>>((res) => {
           catsReq.onsuccess = () => res(catsReq.result || []);
           catsReq.onerror = () => res([]);
         }),
-        new Promise<VirtualFileRecord[]>((res) => {
-          filesReq.onsuccess = () => res(filesReq.result || []);
-          filesReq.onerror = () => res([]);
+        new Promise<void>((res) => {
+          fileKeyCursorReq.onsuccess = () => {
+            const cursor = fileKeyCursorReq.result;
+            if (!cursor) {
+              res();
+              return;
+            }
+            const catName = String(cursor.key);
+            const pk = String(cursor.primaryKey);
+            const fileName = pk.startsWith(`${catName}/`)
+              ? pk.slice(catName.length + 1)
+              : pk;
+            if (getExtension(fileName)) {
+              countMap.set(catName, (countMap.get(catName) ?? 0) + 1);
+            }
+            cursor.continue();
+          };
+          fileKeyCursorReq.onerror = () => res();
         }),
       ]);
-
-      const countMap = new Map<string, number>();
-      for (const f of files) {
-        if (getExtension(f.fileName)) {
-          countMap.set(f.categoryName, (countMap.get(f.categoryName) ?? 0) + 1);
-        }
-      }
 
       return cats
         .map((c) => ({

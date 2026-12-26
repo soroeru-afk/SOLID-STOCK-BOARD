@@ -43,6 +43,7 @@ interface AiSearchArchivePreviewProps {
   writingDirection?: WritingDirection;
   highlightQuery?: string;
   threadFilter?: string;
+  activeTocId?: string | null;
   collapsedTurns: Record<string, boolean>;
   onToggleTurn: (turnId: string) => void;
   dict: UiDictionary;
@@ -968,6 +969,9 @@ const ArchiveBlocksRenderer: React.FC<{
   );
 };
 
+const INITIAL_TURN_BATCH = 12;
+const TURN_BATCH_STEP = 12;
+
 export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
   visibleTurns,
   categoryName,
@@ -979,6 +983,7 @@ export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
   fontFamily,
   highlightQuery = '',
   threadFilter = '',
+  activeTocId = null,
   collapsedTurns,
   onToggleTurn,
   dict,
@@ -986,6 +991,51 @@ export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
   onExpandMedia,
   onStatusNotify,
 }) => {
+  const activeHighlight =
+    highlightQuery.trim() || threadFilter.trim();
+
+  const [renderedCount, setRenderedCount] = useState<number>(() =>
+    activeHighlight
+      ? visibleTurns.length
+      : Math.min(visibleTurns.length, INITIAL_TURN_BATCH)
+  );
+
+  useEffect(() => {
+    if (activeHighlight) {
+      setRenderedCount(visibleTurns.length);
+      return;
+    }
+    setRenderedCount(Math.min(visibleTurns.length, INITIAL_TURN_BATCH));
+  }, [visibleTurns, activeHighlight]);
+
+  useEffect(() => {
+    if (!activeTocId) return;
+    const idx = visibleTurns.findIndex((t) => t.id === activeTocId);
+    if (idx !== -1 && idx + 1 > renderedCount) {
+      setRenderedCount(Math.min(visibleTurns.length, idx + TURN_BATCH_STEP));
+    }
+  }, [activeTocId, visibleTurns, renderedCount]);
+
+  useEffect(() => {
+    if (renderedCount >= visibleTurns.length) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        setRenderedCount((prev) =>
+          Math.min(visibleTurns.length, prev + TURN_BATCH_STEP)
+        );
+      }, 16);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [renderedCount, visibleTurns.length]);
+
   const normalizedOpacity = Math.min(100, Math.max(30, inkOpacity));
   const customInkActive = normalizedOpacity < 100;
   const resolvedInkColor = customInkActive
@@ -1020,9 +1070,6 @@ export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
       : {}),
   };
 
-  const activeHighlight =
-    highlightQuery.trim() || threadFilter.trim();
-
   if (visibleTurns.length === 0) {
     return (
       <div
@@ -1038,9 +1085,14 @@ export const AiSearchArchivePreview: React.FC<AiSearchArchivePreviewProps> = ({
     );
   }
 
+  const turnsToRender =
+    renderedCount >= visibleTurns.length
+      ? visibleTurns
+      : visibleTurns.slice(0, renderedCount);
+
   return (
     <div className={`space-y-4 ${fontClass}`} style={textStyle}>
-      {visibleTurns.map((turn) => {
+      {turnsToRender.map((turn) => {
         const isCollapsed = Boolean(collapsedTurns[turn.id]);
         const previewSummary = (turn.userText || turn.aiText || '')
           .replace(/\s+/g, ' ')

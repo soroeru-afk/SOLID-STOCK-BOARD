@@ -631,6 +631,43 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     extension === 'html' ||
     ((extension === 'txt' || extension === 'md') && looksLikeHtmlContent(content));
 
+  const injectLazyImageAttributes = useCallback((rawHtml: string): string => {
+    if (!rawHtml || !rawHtml.includes('<img') && !rawHtml.includes('<IMG')) {
+      return rawHtml;
+    }
+    const lower = rawHtml.toLowerCase();
+    let cursor = 0;
+    let idx = lower.indexOf('<img', cursor);
+    if (idx === -1) return rawHtml;
+
+    const parts: string[] = [];
+    while (idx !== -1) {
+      const nextChar = rawHtml[idx + 4];
+      if (nextChar && !/[\s/>]/.test(nextChar)) {
+        idx = lower.indexOf('<img', idx + 4);
+        continue;
+      }
+      const gt = rawHtml.indexOf('>', idx + 4);
+      if (gt === -1) break;
+
+      const headEdge = lower.slice(idx, Math.min(gt, idx + 256));
+      const tailEdge = gt - idx > 256 ? lower.slice(Math.max(idx, gt - 256), gt) : '';
+      const hasLoading = /\bloading\s*=/.test(headEdge) || /\bloading\s*=/.test(tailEdge);
+      const hasDecoding = /\bdecoding\s*=/.test(headEdge) || /\bdecoding\s*=/.test(tailEdge);
+
+      if (!hasLoading || !hasDecoding) {
+        const attrs = `${!hasLoading ? ' loading="lazy"' : ''}${!hasDecoding ? ' decoding="async"' : ''}`;
+        parts.push(rawHtml.slice(cursor, idx + 4), attrs);
+        cursor = idx + 4;
+      }
+      idx = lower.indexOf('<img', gt + 1);
+    }
+
+    if (parts.length === 0) return rawHtml;
+    parts.push(rawHtml.slice(cursor));
+    return parts.join('');
+  }, []);
+
   const { processedContent, suppressedOnly, emphasisSentinel } = useMemo(() => {
     if (shouldRenderAsHtml || extension === 'json' || extension === 'txt') {
       return {
@@ -1124,21 +1161,19 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     scrollToAnchor,
   ]);
 
-  if (shouldRenderAsHtml) {
-    if (!content.trim()) {
-      return (
-        <div className="p-6">
-          <p className={`text-sm ${mutedColor}`} style={textStyle}>
-            HTMLを入力すると、ここにプレビューが表示されます。
-          </p>
-        </div>
-      );
-    }
+  const sanitizedHtml = useMemo(() => {
+    if (!shouldRenderAsHtml || !content.trim()) return '';
+    return injectLazyImageAttributes(sanitizeHtmlForPreview(content));
+  }, [shouldRenderAsHtml, content, injectLazyImageAttributes]);
 
-    const sanitized = highlightHtmlDocumentMatches(
-      sanitizeHtmlForPreview(content),
-      highlightQuery
-    );
+  const highlightedHtml = useMemo(() => {
+    if (!sanitizedHtml) return '';
+    if (!highlightQuery.trim()) return sanitizedHtml;
+    return highlightHtmlDocumentMatches(sanitizedHtml, highlightQuery);
+  }, [sanitizedHtml, highlightQuery]);
+
+  const htmlSrcDoc = useMemo(() => {
+    if (!shouldRenderAsHtml || !highlightedHtml) return '';
     const resolvedFontFamily =
       fontFamily === 'mono'
         ? "'IBM Plex Mono', 'Noto Sans JP', ui-monospace, monospace"
@@ -1194,23 +1229,45 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
       ::-webkit-scrollbar-thumb:hover { background: ${whiteboardMode ? '#C4C9D0' : '#363F4E'}; }
     </style>`;
 
-    let srcDoc: string;
-    if (/<head\b[^>]*>/i.test(sanitized)) {
-      srcDoc = sanitized.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseStyleTag}`);
-    } else if (/<html\b[^>]*>/i.test(sanitized)) {
-      srcDoc = sanitized.replace(
+    const headProbe = highlightedHtml.slice(0, 4096);
+    if (/<head\b[^>]*>/i.test(headProbe)) {
+      return highlightedHtml.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseStyleTag}`);
+    }
+    if (/<html\b[^>]*>/i.test(headProbe)) {
+      return highlightedHtml.replace(
         /<html\b[^>]*>/i,
         (m) => `${m}\n<head><meta charset="utf-8" />${baseStyleTag}</head>`
       );
-    } else {
-      srcDoc = `<!DOCTYPE html><html><head><meta charset="utf-8" />${baseStyleTag}</head><body>${sanitized}</body></html>`;
+    }
+    return `<!DOCTYPE html><html><head><meta charset="utf-8" />${baseStyleTag}</head><body>${highlightedHtml}</body></html>`;
+  }, [
+    shouldRenderAsHtml,
+    highlightedHtml,
+    fontFamily,
+    fontSize,
+    fontWeight,
+    lineHeight,
+    normalizedOpacity,
+    isVertical,
+    whiteboardMode,
+  ]);
+
+  if (shouldRenderAsHtml) {
+    if (!content.trim()) {
+      return (
+        <div className="p-6">
+          <p className={`text-sm ${mutedColor}`} style={textStyle}>
+            HTMLを入力すると、ここにプレビューが表示されます。
+          </p>
+        </div>
+      );
     }
 
     return (
       <iframe
         title="HTML Preview"
         sandbox=""
-        srcDoc={srcDoc}
+        srcDoc={htmlSrcDoc}
         className="block h-full w-full border-0"
       />
     );

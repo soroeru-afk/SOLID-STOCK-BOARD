@@ -86,8 +86,17 @@ export function sanitizeHtmlFileName(name: string): string {
   return `${withoutExt}.html`;
 }
 
+function getHtmlHeadSlice(rawHtml: string, maxChars = 65536): string {
+  if (rawHtml.length <= maxChars) return rawHtml;
+  const headCloseIdx = rawHtml.slice(0, 262144).search(/<\/head\s*>/i);
+  if (headCloseIdx !== -1) {
+    return rawHtml.slice(0, headCloseIdx + 8);
+  }
+  return rawHtml.slice(0, maxChars);
+}
+
 export function hasHtmlTitleTag(rawHtml: string): boolean {
-  return /<title\b[^>]*>[\s\S]*?<\/title\s*>/i.test(rawHtml);
+  return /<title\b[^>]*>[\s\S]*?<\/title\s*>/i.test(getHtmlHeadSlice(rawHtml));
 }
 
 export function formatTimestampPrefix(date = new Date()): string {
@@ -122,21 +131,57 @@ function normalizeStatus(raw: string | undefined): ItemStatus {
   return '未着手';
 }
 
+const PAIRED_HTML_TAG_NAMES =
+  'div|p|span|section|article|main|header|footer|nav|aside|h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|th|td|blockquote|pre|code|figure|figcaption|a|strong|em|b|i|u|s|small|mark|dl|dt|dd|form|fieldset|legend|label|button|select|option|textarea|details|summary|svg';
+
+const PAIRED_HTML_TAG_REGEX = new RegExp(
+  `<\\s*(${PAIRED_HTML_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*\\1\\s*>`,
+  'i'
+);
+
+const OPEN_HTML_TAG_REGEX = new RegExp(
+  `<\\s*(${PAIRED_HTML_TAG_NAMES})\\b[^>]*>`,
+  'i'
+);
+
 export function looksLikeHtmlContent(text: string): boolean {
-  const withoutCode = text
+  if (!text || !text.includes('<')) return false;
+
+  if (text.length <= 32768) {
+    const withoutCode = text
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]*`/g, ' ')
+      .trim();
+    if (!withoutCode || !withoutCode.includes('<')) return false;
+
+    if (/^\s*<!doctype\s+html/i.test(withoutCode)) return true;
+    if (/<\s*(html|head|body|style)\b[^>]*>/i.test(withoutCode)) return true;
+    if (PAIRED_HTML_TAG_REGEX.test(withoutCode)) return true;
+    if (/<\s*img\b[^>]*\bsrc\s*=/i.test(withoutCode)) return true;
+    return false;
+  }
+
+  // For large documents (e.g. HTML with multi-MB embedded base64 images),
+  // inspect a bounded head slice instead of running regexes over the whole payload.
+  const head = text
+    .slice(0, 32768)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]*`/g, ' ')
     .trim();
-  if (!withoutCode || !withoutCode.includes('<')) return false;
+  if (!head || !head.includes('<')) return false;
 
-  if (/^\s*<!doctype\s+html/i.test(withoutCode)) return true;
-  if (/<\s*(html|head|body|style)\b[^>]*>/i.test(withoutCode)) return true;
+  if (/^\s*<!doctype\s+html/i.test(head)) return true;
+  if (/<\s*(html|head|body|style)\b[^>]*>/i.test(head)) return true;
+  if (/<\s*img\b[^>]*\bsrc\s*=/i.test(head)) return true;
+  if (PAIRED_HTML_TAG_REGEX.test(head)) return true;
 
-  const pairedHtmlTagRegex =
-    /<\s*(div|p|span|section|article|main|header|footer|nav|aside|h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|th|td|blockquote|pre|code|figure|figcaption|a|strong|em|b|i|u|s|small|mark|dl|dt|dd|form|fieldset|legend|label|button|select|option|textarea|details|summary|svg)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/i;
-  if (pairedHtmlTagRegex.test(withoutCode)) return true;
-
-  if (/<\s*img\b[^>]*\bsrc\s*=/i.test(withoutCode)) return true;
+  const openMatch = head.match(OPEN_HTML_TAG_REGEX);
+  if (openMatch) {
+    const tag = openMatch[1];
+    if (new RegExp(`<\\/\\s*${tag}\\s*>`, 'i').test(text)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -154,18 +199,66 @@ export function sanitizeHtmlForPreview(rawHtml: string): string {
     );
 }
 
-function stripHtmlForSummary(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+function decodeBasicHtmlEntities(raw: string): string {
+  return raw
     .replace(/&nbsp;/gi, ' ')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/[ \t]{2,}/g, ' ');
+    .replace(/&#39;/gi, "'");
+}
+
+function extractHtmlSummaryText(rawHtml: string): string {
+  if (!rawHtml) return '';
+  const bodyMatch = rawHtml.slice(0, 524288).match(/<body\b[^>]*>/i);
+  let pos =
+    bodyMatch && bodyMatch.index !== undefined
+      ? bodyMatch.index + bodyMatch[0].length
+      : 0;
+
+  const collectedParts: string[] = [];
+  let collectedChars = 0;
+  let steps = 0;
+  const maxSteps = 4000;
+
+  while (pos < rawHtml.length && collectedChars < 220 && steps < maxSteps) {
+    steps++;
+    const lt = rawHtml.indexOf('<', pos);
+    const textChunk = lt === -1 ? rawHtml.slice(pos) : rawHtml.slice(pos, lt);
+    if (textChunk) {
+      const cleaned = decodeBasicHtmlEntities(textChunk)
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned) {
+        collectedParts.push(cleaned);
+        collectedChars += cleaned.length + 1;
+      }
+    }
+    if (lt === -1) break;
+
+    const gt = rawHtml.indexOf('>', lt + 1);
+    if (gt === -1) break;
+
+    // Inspect only the opening tag name (bounded slice avoids copying multi-MB attributes)
+    const tagHead = rawHtml.slice(lt + 1, Math.min(gt, lt + 24)).trimStart();
+    const skipMatch = tagHead.match(/^(script|style|noscript|svg|template)\b/i);
+    if (skipMatch) {
+      const closeTag = `</${skipMatch[1].toLowerCase()}`;
+      const lowerSlice = rawHtml.slice(gt + 1, Math.min(rawHtml.length, gt + 1 + 262144)).toLowerCase();
+      const closeRel = lowerSlice.indexOf(closeTag);
+      if (closeRel !== -1) {
+        const closeEnd = rawHtml.indexOf('>', gt + 1 + closeRel);
+        pos = closeEnd !== -1 ? closeEnd + 1 : gt + 1 + closeRel + closeTag.length;
+        continue;
+      }
+    }
+
+    pos = gt + 1;
+  }
+
+  const joined = collectedParts.join(' ').replace(/\s+/g, ' ').trim();
+  return joined.length > 160 ? `${joined.slice(0, 157)}...` : joined;
 }
 
 export function extractPreviewText(
@@ -193,16 +286,12 @@ export function extractPreviewText(
     if (isAiSearchArchiveHtml(body)) {
       return extractAiSearchArchivePreviewText(body);
     }
-    const plain = stripHtmlForSummary(body)
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0)
-      .slice(0, 2)
-      .join(' ');
+    const plain = extractHtmlSummaryText(body);
     return plain || 'HTMLドキュメント';
   }
 
-  const lines = body
+  const bounded = body.length > 16384 ? body.slice(0, 16384) : body;
+  const lines = bounded
     .split(/\r?\n/)
     .map((line) =>
       line
@@ -286,7 +375,8 @@ export function parseFileContent(
       body = txtHeaderMatch[3];
     }
   } else if (extension === 'html') {
-    const titleTagMatch = rawContent.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
+    const headSlice = getHtmlHeadSlice(rawContent);
+    const titleTagMatch = headSlice.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
     if (titleTagMatch) {
       const extracted = titleTagMatch[1]
         .replace(/&lt;/gi, '<')
@@ -330,15 +420,17 @@ export function serializeFileContent(
   }
 
   if (extension === 'html') {
-    if (hasHtmlTitleTag(body)) {
+    const headSlice = getHtmlHeadSlice(body);
+    if (/<title\b[^>]*>[\s\S]*?<\/title\s*>/i.test(headSlice)) {
       const escapedTitle = safeTitle
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
-      return body.replace(
+      const updatedHead = headSlice.replace(
         /(<title\b[^>]*>)[\s\S]*?(<\/title\s*>)/i,
         `$1${escapedTitle}$2`
       );
+      return updatedHead + body.slice(headSlice.length);
     }
     return body;
   }

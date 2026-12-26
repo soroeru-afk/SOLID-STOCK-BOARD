@@ -118,12 +118,6 @@ export async function loadWorkspaceSnapshot(
   preferredItemId?: string | null
 ): Promise<InitialWorkspaceData> {
   const cats = await activeBackend.listCategories();
-  const catItemEntries = await Promise.all(
-    cats.map(
-      async (c) => [c.name, await activeBackend.listItems(c.name)] as const
-    )
-  );
-  const itemsByCategory = Object.fromEntries(catItemEntries);
 
   const categoryOrderMap = parseJsonRecord<string[]>(
     kvGet(STORAGE_KEYS.CATEGORY_ORDER)
@@ -134,22 +128,22 @@ export async function loadWorkspaceSnapshot(
     categoryOrderMap
   );
 
-  const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
-  const catNames = new Set(cats.map((c) => c.name));
+  const catCountMap = new Map<string, number>(
+    cats.map((c) => [c.name, c.itemCount])
+  );
 
   let nextCat: string | null = null;
-  if (preferredCategory && catNames.has(preferredCategory)) {
+  const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
+  if (preferredCategory && catCountMap.has(preferredCategory)) {
     nextCat = preferredCategory;
   } else if (
     savedSelection?.categoryName &&
-    catNames.has(savedSelection.categoryName) &&
-    (itemsByCategory[savedSelection.categoryName]?.length ?? 0) > 0
+    catCountMap.has(savedSelection.categoryName) &&
+    (catCountMap.get(savedSelection.categoryName) ?? 0) > 0
   ) {
     nextCat = savedSelection.categoryName;
   } else {
-    const firstNonEmpty = sortedCats.find(
-      (c) => (itemsByCategory[c.name]?.length ?? 0) > 0
-    );
+    const firstNonEmpty = sortedCats.find((c) => c.itemCount > 0);
     nextCat = firstNonEmpty?.name ?? sortedCats[0]?.name ?? null;
   }
 
@@ -157,7 +151,7 @@ export async function loadWorkspaceSnapshot(
     return {
       backend: activeBackend,
       categories: cats,
-      itemsByCategory,
+      itemsByCategory: {},
       selectedCategory: null,
       items: [],
       categoryMedia: [],
@@ -165,8 +159,7 @@ export async function loadWorkspaceSnapshot(
     };
   }
 
-  const loadedItems = itemsByCategory[nextCat] ?? [];
-  const loadedMedia = await activeBackend.listCategoryMedia(nextCat);
+  const loadedItems = await activeBackend.listItems(nextCat);
   const targetPreferredItemId =
     preferredItemId !== undefined
       ? preferredItemId
@@ -184,10 +177,10 @@ export async function loadWorkspaceSnapshot(
   return {
     backend: activeBackend,
     categories: cats,
-    itemsByCategory,
+    itemsByCategory: { [nextCat]: loadedItems },
     selectedCategory: nextCat,
     items: loadedItems,
-    categoryMedia: loadedMedia,
+    categoryMedia: [],
     selectedItemId: nextItemId,
   };
 }

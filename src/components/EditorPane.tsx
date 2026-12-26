@@ -1,5 +1,6 @@
 import React, {
   forwardRef,
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -61,22 +62,30 @@ import {
   MIN_TOC_WIDTH,
   PreviewTocPanel,
 } from './PreviewTocPanel';
-import {
+import type {
   EditorSelectionInfo,
-  VisualTextEditor,
   VisualTextEditorHandle,
 } from './VisualTextEditor';
-import {
-  MarkdownVisualEditor,
+import type {
   MarkdownVisualEditorHandle,
   MarkdownVisualSelectionInfo,
 } from './MarkdownVisualEditor';
 import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
-import {
-  PRINT_FONT_OPTIONS,
-  PrintPreviewModal,
-} from './PrintPreviewModal';
-import { extractMediaPathsFromContent } from '../lib/printRichRenderer';
+import { PRINT_FONT_OPTIONS } from '../lib/printFontOptions';
+
+const LazyVisualTextEditor = React.lazy(() =>
+  import('./VisualTextEditor').then((m) => ({ default: m.VisualTextEditor }))
+);
+const LazyMarkdownVisualEditor = React.lazy(() =>
+  import('./MarkdownVisualEditor').then((m) => ({
+    default: m.MarkdownVisualEditor,
+  }))
+);
+const LazyPrintPreviewModal = React.lazy(() =>
+  import('./PrintPreviewModal').then((m) => ({
+    default: m.PrintPreviewModal,
+  }))
+);
 import {
   clearVisualMarkRange,
   shiftVisualMarksForEdit,
@@ -554,35 +563,41 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       }
       setPrintMediaMap(baseMap);
 
-      const refs = extractMediaPathsFromContent(item.body).filter((p) => {
-        const clean = p.replace(/^\.\//, '');
-        return (
-          (p.startsWith('assets/') || p.startsWith('./assets/')) &&
-          !baseMap[p] &&
-          !baseMap[clean]
-        );
-      });
-
-      if (refs.length > 0) {
-        Promise.all(
-          refs.map(async (refPath) => {
-            const url = await resolveMediaUrl(item.categoryName, refPath);
-            return { refPath, url };
-          })
-        ).then((resolved) => {
+      void import('../lib/printRichRenderer')
+        .then(({ extractMediaPathsFromContent }) => {
           if (cancelled) return;
-          setPrintMediaMap((prev) => {
-            const next = { ...prev };
-            for (const { refPath, url } of resolved) {
-              if (url) {
-                next[refPath] = url;
-                next[refPath.replace(/^\.\//, '')] = url;
-              }
-            }
-            return next;
+          const refs = extractMediaPathsFromContent(item.body).filter((p) => {
+            const clean = p.replace(/^\.\//, '');
+            return (
+              (p.startsWith('assets/') || p.startsWith('./assets/')) &&
+              !baseMap[p] &&
+              !baseMap[clean]
+            );
           });
+          if (refs.length === 0) return;
+
+          return Promise.all(
+            refs.map(async (refPath) => {
+              const url = await resolveMediaUrl(item.categoryName, refPath);
+              return { refPath, url };
+            })
+          ).then((resolved) => {
+            if (cancelled) return;
+            setPrintMediaMap((prev) => {
+              const next = { ...prev };
+              for (const { refPath, url } of resolved) {
+                if (url) {
+                  next[refPath] = url;
+                  next[refPath.replace(/^\.\//, '')] = url;
+                }
+              }
+              return next;
+            });
+          });
+        })
+        .catch(() => {
+          // Ignore print media preload error
         });
-      }
 
       return () => {
         cancelled = true;
@@ -3443,60 +3458,68 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                       : ''
                   }`}
                 >
-                  {isMdVisualMode ? (
-                    <MarkdownVisualEditor
-                      ref={mdEditorRef}
-                      itemId={item.id}
-                      categoryName={item.categoryName}
-                      value={item.body}
-                      documentTitle={item.title}
-                      suppressDuplicateTitle={!isVertical}
-                      fontSize={settings.fontSize}
-                      fontWeight={settings.fontWeight ?? 400}
-                      lineHeight={settings.lineHeight}
-                      inkOpacity={settings.inkOpacity ?? 100}
-                      fontClass={editorFontClass}
-                      isWhiteboard={isWhiteboard}
-                      highlightQuery={effectiveHighlightQuery}
-                      showInactiveSelectionHighlight={findScope === 'selection'}
-                      writingDirection={writingDirection}
-                      placeholder={dict.editorPlaceholder}
-                      jumpToStartTitle={dict.jumpToStartTitle}
-                      jumpToEndTitle={dict.jumpToEndTitle}
-                      mediaRemoveTitle={dict.mdMediaRemoveTitle}
-                      checklistToggleTitle={dict.mdChecklistToggleTitle}
-                      resolveMediaUrl={resolveMediaUrl}
-                      onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
-                      onPasteMediaFiles={processMediaFiles}
-                      onUndo={performUndo}
-                      onRedo={performRedo}
-                      onSelectionInfoChange={setMdSelectionInfo}
-                    />
-                  ) : (
-                    <VisualTextEditor
-                      ref={bodyEditorRef}
-                      itemId={item.id}
-                      value={item.body}
-                      marks={visualMarks}
-                      fontSize={settings.fontSize}
-                      fontWeight={settings.fontWeight ?? 400}
-                      lineHeight={settings.lineHeight}
-                      inkOpacity={settings.inkOpacity ?? 100}
-                      fontClass={editorFontClass}
-                      isWhiteboard={isWhiteboard}
-                      highlightQuery={effectiveHighlightQuery}
-                      showInactiveSelectionHighlight={findScope === 'selection'}
-                      writingDirection={writingDirection}
-                      placeholder={dict.editorPlaceholder}
-                      jumpToStartTitle={dict.jumpToStartTitle}
-                      jumpToEndTitle={dict.jumpToEndTitle}
-                      onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
-                      onPasteMediaFiles={processMediaFiles}
-                      onUndo={performUndo}
-                      onRedo={performRedo}
-                      onSelectionInfoChange={setSelectionInfo}
-                    />
-                  )}
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center font-mono-tabular text-xs text-[var(--text-muted)]">
+                        LOADING EDITOR...
+                      </div>
+                    }
+                  >
+                    {isMdVisualMode ? (
+                      <LazyMarkdownVisualEditor
+                        ref={mdEditorRef}
+                        itemId={item.id}
+                        categoryName={item.categoryName}
+                        value={item.body}
+                        documentTitle={item.title}
+                        suppressDuplicateTitle={!isVertical}
+                        fontSize={settings.fontSize}
+                        fontWeight={settings.fontWeight ?? 400}
+                        lineHeight={settings.lineHeight}
+                        inkOpacity={settings.inkOpacity ?? 100}
+                        fontClass={editorFontClass}
+                        isWhiteboard={isWhiteboard}
+                        highlightQuery={effectiveHighlightQuery}
+                        showInactiveSelectionHighlight={findScope === 'selection'}
+                        writingDirection={writingDirection}
+                        placeholder={dict.editorPlaceholder}
+                        jumpToStartTitle={dict.jumpToStartTitle}
+                        jumpToEndTitle={dict.jumpToEndTitle}
+                        mediaRemoveTitle={dict.mdMediaRemoveTitle}
+                        checklistToggleTitle={dict.mdChecklistToggleTitle}
+                        resolveMediaUrl={resolveMediaUrl}
+                        onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
+                        onPasteMediaFiles={processMediaFiles}
+                        onUndo={performUndo}
+                        onRedo={performRedo}
+                        onSelectionInfoChange={setMdSelectionInfo}
+                      />
+                    ) : (
+                      <LazyVisualTextEditor
+                        ref={bodyEditorRef}
+                        itemId={item.id}
+                        value={item.body}
+                        marks={visualMarks}
+                        fontSize={settings.fontSize}
+                        fontWeight={settings.fontWeight ?? 400}
+                        lineHeight={settings.lineHeight}
+                        inkOpacity={settings.inkOpacity ?? 100}
+                        fontClass={editorFontClass}
+                        isWhiteboard={isWhiteboard}
+                        highlightQuery={effectiveHighlightQuery}
+                        showInactiveSelectionHighlight={findScope === 'selection'}
+                        writingDirection={writingDirection}
+                        placeholder={dict.editorPlaceholder}
+                        jumpToStartTitle={dict.jumpToStartTitle}
+                        jumpToEndTitle={dict.jumpToEndTitle}
+                        onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
+                        onPasteMediaFiles={processMediaFiles}
+                        onUndo={performUndo}
+                        onRedo={performRedo}
+                        onSelectionInfoChange={setSelectionInfo}
+                      />
+                    )}
+                  </Suspense>
                 </div>
               )}
 
@@ -3752,6 +3775,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                               writingDirection={writingDirection}
                               highlightQuery={effectiveHighlightQuery}
                               threadFilter={threadFilter}
+                              activeTocId={activeTocId}
                               collapsedTurns={collapsedTurns}
                               onToggleTurn={handleToggleSingleTurn}
                               dict={dict}
@@ -4139,28 +4163,32 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           </div>
         )}
 
-        <PrintPreviewModal
-          isOpen={printModalOpen}
-          onClose={() => setPrintModalOpen(false)}
-          text={item.body}
-          documentTitle={
-            item.title || stripExtension(item.fileName) || 'SOLID STOCK DOCUMENT'
-          }
-          defaultFontFamily={
-            settings.fontFamily === 'sans'
-              ? PRINT_FONT_OPTIONS[1].value
-              : settings.fontFamily === 'serif'
-              ? PRINT_FONT_OPTIONS[2].value
-              : settings.fontFamily === 'mono'
-              ? PRINT_FONT_OPTIONS[4].value
-              : PRINT_FONT_OPTIONS[0].value
-          }
-          setStatusText={onStatusNotify}
-          extension={item.extension}
-          visualMarks={visualMarks}
-          initialContentMode={viewMode === 'edit' ? 'raw' : 'rich'}
-          mediaUrlMap={printMediaMap}
-        />
+        {printModalOpen && (
+          <Suspense fallback={null}>
+            <LazyPrintPreviewModal
+              isOpen={printModalOpen}
+              onClose={() => setPrintModalOpen(false)}
+              text={item.body}
+              documentTitle={
+                item.title || stripExtension(item.fileName) || 'SOLID STOCK DOCUMENT'
+              }
+              defaultFontFamily={
+                settings.fontFamily === 'sans'
+                  ? PRINT_FONT_OPTIONS[1].value
+                  : settings.fontFamily === 'serif'
+                  ? PRINT_FONT_OPTIONS[2].value
+                  : settings.fontFamily === 'mono'
+                  ? PRINT_FONT_OPTIONS[4].value
+                  : PRINT_FONT_OPTIONS[0].value
+              }
+              setStatusText={onStatusNotify}
+              extension={item.extension}
+              visualMarks={visualMarks}
+              initialContentMode={viewMode === 'edit' ? 'raw' : 'rich'}
+              mediaUrlMap={printMediaMap}
+            />
+          </Suspense>
+        )}
       </main>
     );
   }

@@ -170,7 +170,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
   const trimmedSearchQuery = searchQuery.trim();
   const searchContextKey = `${isGlobalSearch ? 'global' : `cat:${categoryName ?? 'none'}`}::${trimmedSearchQuery}::${statusFilter}`;
-  const listRenderKey = `${searchContextKey}::${categoryName ?? 'none'}::${selectedItemId ?? 'none'}::${items.length}`;
+  const listRenderKey = `${searchContextKey}::${categoryName ?? 'none'}::${items.length}`;
 
   useLayoutEffect(() => {
     const el = listScrollRef.current;

@@ -883,27 +883,55 @@ export function parseAiSearchArchive(rawHtml: string): AiSearchArchiveDocument |
 }
 
 export function extractAiSearchArchivePreviewText(rawHtml: string): string {
-  const parsed = parseAiSearchArchive(rawHtml);
-  if (parsed && parsed.turns.length > 0) {
-    const first = parsed.turns[0];
-    const cleanLine = (s: string) => s.replace(/\s+/g, ' ').trim();
-    const userSnippet = cleanLine(first.userText);
-    const aiSnippet = cleanLine(first.aiText);
+  if (typeof DOMParser !== 'undefined') {
+    const startMatch = rawHtml.match(ARCH_TURN_TAG_REGEX);
+    if (startMatch && startMatch.index !== undefined) {
+      const startIdx = startMatch.index;
+      const closeIdx = rawHtml.indexOf('</article>', startIdx);
+      const rawEnd =
+        closeIdx !== -1
+          ? closeIdx + '</article>'.length
+          : Math.min(rawHtml.length, startIdx + 131072);
+      const turnSlice = rawHtml
+        .slice(startIdx, Math.min(rawEnd, startIdx + 262144))
+        .replace(/data:image\/[^"'\s>]+/gi, 'data:image/png;base64,');
 
-    let combined = '';
-    if (userSnippet && aiSnippet && userSnippet.length < 40) {
-      combined = `${userSnippet} — ${aiSnippet}`;
-    } else {
-      combined = userSnippet || aiSnippet;
-    }
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(turnSlice, 'text/html');
+        const firstArticle = doc.querySelector('article.arch-turn');
+        if (firstArticle) {
+          const first = extractTurnContent(firstArticle, 0);
+          const cleanLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+          const userSnippet = cleanLine(first.userText);
+          const aiSnippet = cleanLine(first.aiText);
 
-    if (combined) {
-      return combined.length > 160 ? `${combined.slice(0, 157)}...` : combined;
+          let combined = '';
+          if (userSnippet && aiSnippet && userSnippet.length < 40) {
+            combined = `${userSnippet} — ${aiSnippet}`;
+          } else {
+            combined = userSnippet || aiSnippet;
+          }
+
+          if (combined) {
+            return combined.length > 160 ? `${combined.slice(0, 157)}...` : combined;
+          }
+        }
+      } catch {
+        // Fall through to lightweight fallback
+      }
     }
   }
 
+  const startIdx = rawHtml.search(ARCH_TURN_TAG_REGEX);
+  const boundedSlice =
+    startIdx !== -1
+      ? rawHtml.slice(startIdx, startIdx + 65536)
+      : rawHtml.slice(0, 65536);
+
   // Fallback without DOMParser or empty first turn
-  const stripped = rawHtml
+  const stripped = boundedSlice
+    .replace(/data:image\/[^"'\s>]+/gi, ' ')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
     .replace(/<header\b[^>]*>[\s\S]*?<\/header\s*>/gi, ' ')

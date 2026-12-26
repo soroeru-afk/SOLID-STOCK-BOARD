@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -60,13 +60,7 @@ import { DroppedPayload } from './lib/folderDrop';
 import { getDict } from './lib/i18n';
 import { kvGet, kvRemove, kvSet, STORAGE_KEYS } from './lib/kvStore';
 import { getMarkLabel, VALID_MARK_IDS } from './lib/marks';
-import {
-  analyzeBackupDiff,
-  applyBackupImport,
-  BackupDiffReport,
-  exportWorkspaceBackup,
-  parseWorkspaceBackup,
-} from './lib/backup';
+import type { BackupDiffReport } from './lib/backup';
 import { CategoryPane } from './components/CategoryPane';
 import { ItemListPane } from './components/ItemListPane';
 import {
@@ -75,9 +69,14 @@ import {
   FindReplaceScope,
 } from './components/EditorPane';
 import { ControlPanel } from './components/ControlPanel';
-import { BackupCompareModal } from './components/BackupCompareModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ConnectedPlugIcon } from './components/ConnectedPlugIcon';
+
+const LazyBackupCompareModal = React.lazy(() =>
+  import('./components/BackupCompareModal').then((m) => ({
+    default: m.BackupCompareModal,
+  }))
+);
 import {
   InitialWorkspaceData,
   loadLastSelectionForRoot,
@@ -164,11 +163,11 @@ const MIN_EDITOR_WIDTH = 560;
 
 const THEME_META: Record<
   AppTheme,
-  { label: string; swatch: string; themeColor: string; next: AppTheme }
+  { label: string; swatch: string; next: AppTheme }
 > = {
-  black: { label: 'BLACK', swatch: '#0F1216', themeColor: '#0F1216', next: 'gray' },
-  gray: { label: 'GRAY', swatch: '#D5D8DC', themeColor: '#D8D8D8', next: 'mono' },
-  mono: { label: 'MONO', swatch: '#FFFFFF', themeColor: '#FFFFFF', next: 'black' },
+  black: { label: 'BLACK', swatch: '#0F1216', next: 'gray' },
+  gray: { label: 'GRAY', swatch: '#D5D8DC', next: 'mono' },
+  mono: { label: 'MONO', swatch: '#FFFFFF', next: 'black' },
 };
 
 function loadInitialSettings(): EditorSettings {
@@ -256,16 +255,6 @@ export default function App({ initialWorkspace }: AppProps) {
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
-
-  useEffect(() => {
-    const themeColor = THEME_META[settings.theme]?.themeColor || '#0F1216';
-    document.documentElement.setAttribute('data-theme', settings.theme);
-    document.body.style.backgroundColor = themeColor;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute('content', themeColor);
-    }
-  }, [settings.theme]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
@@ -410,6 +399,9 @@ export default function App({ initialWorkspace }: AppProps) {
   } | null>(null);
   const itemsByCategoryRef = useRef<Record<string, WorkspaceItem[]>>(itemsByCategory);
   itemsByCategoryRef.current = itemsByCategory;
+  const categoryOrderMapRef = useRef<Record<string, string[]>>(categoryOrderMap);
+  categoryOrderMapRef.current = categoryOrderMap;
+  const workspaceEpochRef = useRef(0);
   const saveTimerRef = useRef<number | null>(null);
   const overwriteTimerRef = useRef<number | null>(null);
   const lastCheckedIdRef = useRef<string | null>(null);
@@ -558,6 +550,21 @@ export default function App({ initialWorkspace }: AppProps) {
   );
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-theme', settings.theme);
+    const themeColorMap: Record<AppTheme, string> = {
+      black: '#090B0E',
+      gray: '#CFCFCF',
+      mono: '#FFFFFF',
+    };
+    const themeColor = themeColorMap[settings.theme] || '#090B0E';
+    document.body.style.backgroundColor = themeColor;
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute('content', themeColor);
+    }
+  }, [settings.theme]);
+
+  useEffect(() => {
     if (!themeDropdownOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (
@@ -571,16 +578,118 @@ export default function App({ initialWorkspace }: AppProps) {
     return () => window.removeEventListener('mousedown', handleClickOutside);
   }, [themeDropdownOpen]);
 
+  const loadCategoryMediaDeferred = useCallback(
+    (activeBackend: WorkspaceBackend, categoryName: string, epoch: number) => {
+      window.setTimeout(() => {
+        if (
+          workspaceEpochRef.current !== epoch ||
+          selectedCategoryRef.current !== categoryName
+        ) {
+          return;
+        }
+        void activeBackend
+          .listCategoryMedia(categoryName)
+          .then((loadedMedia) => {
+            if (
+              workspaceEpochRef.current !== epoch ||
+              selectedCategoryRef.current !== categoryName
+            ) {
+              return;
+            }
+            setCategoryMedia(loadedMedia);
+          })
+          .catch(() => {
+            // Ignore deferred media load errors
+          });
+      }, 0);
+    },
+    []
+  );
+
+  const scheduleBackgroundCategoryLoad = useCallback(
+    (
+      activeBackend: WorkspaceBackend,
+      sortedCats: CategoryEntry[],
+      initialLoadedCat: string | null,
+      epoch: number
+    ) => {
+      const remainingCats = sortedCats.filter(
+        (c) => c.name !== initialLoadedCat
+      );
+      if (remainingCats.length === 0) return;
+
+      const emptyMap: Record<string, WorkspaceItem[]> = {};
+      const nonEmptyCats: CategoryEntry[] = [];
+      for (const cat of remainingCats) {
+        if (cat.itemCount === 0) {
+          emptyMap[cat.name] = [];
+        } else {
+          nonEmptyCats.push(cat);
+        }
+      }
+      if (Object.keys(emptyMap).length > 0) {
+        setItemsByCategory((prev) => ({ ...emptyMap, ...prev }));
+      }
+      if (nonEmptyCats.length === 0) return;
+
+      const yieldSlice = () =>
+        new Promise<void>((resolve) => {
+          if (searchQueryRef.current.trim()) {
+            window.setTimeout(resolve, 0);
+            return;
+          }
+          const win = window as Window & {
+            requestIdleCallback?: (
+              cb: () => void,
+              opts?: { timeout: number }
+            ) => number;
+          };
+          if (typeof win.requestIdleCallback === 'function') {
+            win.requestIdleCallback(() => resolve(), { timeout: 120 });
+          } else {
+            window.setTimeout(resolve, 16);
+          }
+        });
+
+      void (async () => {
+        for (const cat of nonEmptyCats) {
+          await yieldSlice();
+          if (workspaceEpochRef.current !== epoch) return;
+          if (itemsByCategoryRef.current[cat.name] !== undefined) continue;
+          try {
+            const catItems = await activeBackend.listItems(cat.name);
+            if (workspaceEpochRef.current !== epoch) return;
+            setItemsByCategory((prev) =>
+              prev[cat.name] !== undefined ? prev : { ...prev, [cat.name]: catItems }
+            );
+          } catch {
+            // Ignore single-category background read error
+          }
+        }
+      })();
+    },
+    []
+  );
+
   const loadCategoryContents = useCallback(
     async (activeBackend: WorkspaceBackend, categoryName: string) => {
-      const [loadedItems, loadedMedia] = await Promise.all([
-        activeBackend.listItems(categoryName),
-        activeBackend.listCategoryMedia(categoryName),
-      ]);
-      if (selectedCategoryRef.current !== categoryName) return;
+      const epoch = workspaceEpochRef.current;
+      const cached = itemsByCategoryRef.current[categoryName];
+      if (cached) {
+        setItems(cached);
+      }
+      setCategoryMedia([]);
+
+      const loadedItems = await activeBackend.listItems(categoryName);
+      if (
+        workspaceEpochRef.current !== epoch ||
+        selectedCategoryRef.current !== categoryName
+      ) {
+        return;
+      }
+
       setItems(loadedItems);
       setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
-      setCategoryMedia(loadedMedia);
       setCheckedItemIds((prev) =>
         prev.filter((id) => loadedItems.some((it) => it.id === id))
       );
@@ -606,54 +715,55 @@ export default function App({ initialWorkspace }: AppProps) {
         if (prev && loadedItems.some((it) => it.id === prev)) return prev;
         return loadedItems[0]?.id ?? null;
       });
+
+      loadCategoryMediaDeferred(activeBackend, categoryName, epoch);
     },
-    []
+    [loadCategoryMediaDeferred]
   );
 
   const refreshWorkspace = useCallback(
     async (activeBackend: WorkspaceBackend, preferredCategory?: string | null) => {
+      const epoch = ++workspaceEpochRef.current;
       const cats = await activeBackend.listCategories();
+      if (workspaceEpochRef.current !== epoch) return;
+
       setCategories(cats);
       setCheckedCategories((prev) =>
         prev.filter((name) => cats.some((c) => c.name === name))
       );
 
-      const catItemEntries = await Promise.all(
-        cats.map(
-          async (c) =>
-            [c.name, await activeBackend.listItems(c.name)] as const
-        )
-      );
-      const nextByCategory = Object.fromEntries(catItemEntries);
-      setItemsByCategory(nextByCategory);
-
       const catKey = `${activeBackend.rootName}::categories`;
-      const savedOrder = categoryOrderMap[catKey] ?? [];
+      const savedOrder = categoryOrderMapRef.current[catKey] ?? [];
       const sortedCats = sortCategoriesHierarchically(cats, savedOrder);
+      const catCountMap = new Map<string, number>(
+        cats.map((c) => [c.name, c.itemCount])
+      );
 
       const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
       let nextCat: string | null = null;
-      if (preferredCategory && cats.some((c) => c.name === preferredCategory)) {
+      if (preferredCategory && catCountMap.has(preferredCategory)) {
         nextCat = preferredCategory;
       } else if (
         savedSelection?.categoryName &&
-        cats.some((c) => c.name === savedSelection.categoryName) &&
-        (nextByCategory[savedSelection.categoryName]?.length ?? 0) > 0
+        catCountMap.has(savedSelection.categoryName) &&
+        (catCountMap.get(savedSelection.categoryName) ?? 0) > 0
       ) {
         nextCat = savedSelection.categoryName;
       } else {
-        const firstNonEmpty = sortedCats.find(
-          (c) => (nextByCategory[c.name]?.length ?? 0) > 0
-        );
+        const firstNonEmpty = sortedCats.find((c) => c.itemCount > 0);
         nextCat = firstNonEmpty?.name ?? sortedCats[0]?.name ?? null;
       }
+
+      selectedCategoryRef.current = nextCat;
       setSelectedCategory(nextCat);
+      setCategoryMedia([]);
 
       if (nextCat) {
-        const loadedItems = nextByCategory[nextCat] ?? [];
-        const loadedMedia = await activeBackend.listCategoryMedia(nextCat);
+        const loadedItems = await activeBackend.listItems(nextCat);
+        if (workspaceEpochRef.current !== epoch) return;
+
         setItems(loadedItems);
-        setCategoryMedia(loadedMedia);
+        setItemsByCategory({ [nextCat]: loadedItems });
         setCheckedItemIds((prev) =>
           prev.filter((id) => loadedItems.some((it) => it.id === id))
         );
@@ -670,13 +780,16 @@ export default function App({ initialWorkspace }: AppProps) {
             preferredId
           );
         });
+
+        loadCategoryMediaDeferred(activeBackend, nextCat, epoch);
+        scheduleBackgroundCategoryLoad(activeBackend, sortedCats, nextCat, epoch);
       } else {
         setItems([]);
-        setCategoryMedia([]);
+        setItemsByCategory({});
         setSelectedItemId(null);
       }
     },
-    [categoryOrderMap]
+    [loadCategoryMediaDeferred, scheduleBackgroundCategoryLoad]
   );
 
   const resolveUniqueHtmlFileName = useCallback(
@@ -1039,6 +1152,7 @@ export default function App({ initialWorkspace }: AppProps) {
   };
 
   const handleClearAllWorkspace = async () => {
+    workspaceEpochRef.current += 1;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1099,16 +1213,24 @@ export default function App({ initialWorkspace }: AppProps) {
       return;
     }
     await flushPendingSave();
+    const epoch = workspaceEpochRef.current;
     selectedCategoryRef.current = categoryName;
-    const [loadedItems, loadedMedia] = await Promise.all([
-      backend.listItems(categoryName),
-      backend.listCategoryMedia(categoryName),
-    ]);
-    if (selectedCategoryRef.current !== categoryName) return;
     setSelectedCategory(categoryName);
+    const cached = itemsByCategoryRef.current[categoryName];
+    if (cached) {
+      setItems(cached);
+    }
+    setCategoryMedia([]);
+
+    const loadedItems = await backend.listItems(categoryName);
+    if (
+      workspaceEpochRef.current !== epoch ||
+      selectedCategoryRef.current !== categoryName
+    ) {
+      return;
+    }
     setItems(loadedItems);
     setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
-    setCategoryMedia(loadedMedia);
     setCheckedItemIds((prev) =>
       prev.filter((id) => loadedItems.some((it) => it.id === id))
     );
@@ -1117,6 +1239,7 @@ export default function App({ initialWorkspace }: AppProps) {
         ? item.id
         : loadedItems[0]?.id ?? null
     );
+    loadCategoryMediaDeferred(backend, categoryName, epoch);
   };
 
   const getCategoryOrderKey = useCallback(
@@ -2734,6 +2857,7 @@ export default function App({ initialWorkspace }: AppProps) {
     setFsaNotice(null);
     try {
       await flushPendingSave();
+      const { exportWorkspaceBackup } = await import('./lib/backup');
       const payload = await exportWorkspaceBackup(
         backend,
         manualOrderMap,
@@ -2815,7 +2939,11 @@ export default function App({ initialWorkspace }: AppProps) {
     setFsaNotice(null);
     try {
       await flushPendingSave();
-      const rawText = await readTextFileSmart(file);
+      const [rawText, { parseWorkspaceBackup, analyzeBackupDiff }] =
+        await Promise.all([
+          readTextFileSmart(file),
+          import('./lib/backup'),
+        ]);
       const payload = parseWorkspaceBackup(rawText);
       const report = await analyzeBackupDiff(backend, payload);
       setBackupDiffReport(report);
@@ -2844,6 +2972,7 @@ export default function App({ initialWorkspace }: AppProps) {
     if (!backend || !backupDiffReport) return;
     setBackupImporting(true);
     try {
+      const { applyBackupImport } = await import('./lib/backup');
       const result = await applyBackupImport(
         backend,
         backupDiffReport,
@@ -4238,13 +4367,15 @@ export default function App({ initialWorkspace }: AppProps) {
 
       {/* Backup Compare & Diff-Merge Modal */}
       {backupDiffReport && (
-        <BackupCompareModal
-          dict={dict}
-          report={backupDiffReport}
-          executing={backupImporting}
-          onCancel={() => setBackupDiffReport(null)}
-          onExecuteImport={handleExecuteBackupImport}
-        />
+        <Suspense fallback={null}>
+          <LazyBackupCompareModal
+            dict={dict}
+            report={backupDiffReport}
+            executing={backupImporting}
+            onCancel={() => setBackupDiffReport(null)}
+            onExecuteImport={handleExecuteBackupImport}
+          />
+        </Suspense>
       )}
     </div>
   );
