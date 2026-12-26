@@ -52,6 +52,7 @@ interface ItemListPaneProps {
   sortOption: SortOption;
   searchQuery: string;
   isGlobalSearch?: boolean;
+  isLoading?: boolean;
   onSelectItem: (item: WorkspaceItem) => void;
   onToggleCheckItem: (itemId: string, shiftKey: boolean) => void;
   onToggleCheckAll: () => void;
@@ -126,6 +127,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   sortOption,
   searchQuery,
   isGlobalSearch = false,
+  isLoading = false,
   onSelectItem,
   onToggleCheckItem,
   onToggleCheckAll,
@@ -435,11 +437,15 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               ? dict.globalSearchTitle
               : categoryName
               ? formatCategoryBreadcrumb(categoryName)
+              : isLoading
+              ? ''
               : dict.unselected}
           </h2>
-          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-            ({items.length})
-          </span>
+          {!(isLoading && items.length === 0) && (
+            <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+              ({items.length})
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -819,7 +825,9 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
         }}
         className="flex-1 min-h-0 overflow-y-scroll bg-[var(--bg-panel)] p-1.5 [scrollbar-gutter:stable] [overflow-anchor:none]"
       >
-        {!categoryName && !isGlobalSearch ? (
+        {isLoading && items.length === 0 ? (
+          <div className="h-full w-full" aria-busy="true" />
+        ) : !categoryName && !isGlobalSearch ? (
           <div className="px-4 py-12 text-center">
             <p className="text-xs text-[var(--text-muted)]">
               {dict.selectCategoryPrompt}

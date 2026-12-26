@@ -251,6 +251,10 @@ export default function App({ initialWorkspace }: AppProps) {
   const [categoryMedia, setCategoryMedia] = useState<MediaAsset[]>(
     () => initialWorkspace?.categoryMedia ?? []
   );
+  const [isWorkspaceLoading, setIsWorkspaceLoading] = useState<boolean>(
+    () => !initialWorkspace
+  );
+  const [isCategoryLoading, setIsCategoryLoading] = useState<boolean>(false);
 
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
@@ -408,6 +412,8 @@ export default function App({ initialWorkspace }: AppProps) {
   const lastCheckedCategoryRef = useRef<string | null>(null);
   const selectedCategoryRef = useRef<string | null>(selectedCategory);
   selectedCategoryRef.current = selectedCategory;
+  const selectedItemIdRef = useRef<string | null>(selectedItemId);
+  selectedItemIdRef.current = selectedItemId;
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
   const statusFilterRef = useRef(statusFilter);
@@ -671,122 +677,175 @@ export default function App({ initialWorkspace }: AppProps) {
     []
   );
 
+  const pickNextItemIdForCategory = useCallback(
+    (
+      loadedItems: WorkspaceItem[],
+      categoryName: string,
+      prevItemId: string | null
+    ): string | null => {
+      const q = searchQueryRef.current.trim();
+      const activeStatus = statusFilterRef.current;
+      if (q.length > 0 || activeStatus !== 'すべて') {
+        const filtered = loadedItems.filter((it) => {
+          if (activeStatus !== 'すべて' && it.status !== activeStatus) {
+            return false;
+          }
+          if (!q) return true;
+          return itemMatchesSearch(it, q);
+        });
+        const sortedMatches = sortItemsListRef.current(
+          filtered,
+          sortOptionRef.current,
+          categoryName
+        );
+        if (prevItemId && sortedMatches.some((it) => it.id === prevItemId)) {
+          return prevItemId;
+        }
+        return sortedMatches[0]?.id ?? null;
+      }
+      if (prevItemId && loadedItems.some((it) => it.id === prevItemId)) {
+        return prevItemId;
+      }
+      return loadedItems[0]?.id ?? null;
+    },
+    []
+  );
+
   const loadCategoryContents = useCallback(
     async (activeBackend: WorkspaceBackend, categoryName: string) => {
       const epoch = workspaceEpochRef.current;
       const cached = itemsByCategoryRef.current[categoryName];
-      if (cached) {
-        setItems(cached);
-      }
       setCategoryMedia([]);
 
-      const loadedItems = await activeBackend.listItems(categoryName);
-      if (
-        workspaceEpochRef.current !== epoch ||
-        selectedCategoryRef.current !== categoryName
-      ) {
-        return;
+      if (cached) {
+        const nextCachedId = pickNextItemIdForCategory(
+          cached,
+          categoryName,
+          selectedItemIdRef.current
+        );
+        setItems(cached);
+        setSelectedItemId(nextCachedId);
+        setIsCategoryLoading(false);
+      } else {
+        setIsCategoryLoading(true);
+        setItems([]);
+        setSelectedItemId(null);
       }
 
-      setItems(loadedItems);
-      setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
-      setCheckedItemIds((prev) =>
-        prev.filter((id) => loadedItems.some((it) => it.id === id))
-      );
-      setSelectedItemId((prev) => {
-        const q = searchQueryRef.current.trim();
-        const activeStatus = statusFilterRef.current;
-        if (q.length > 0 || activeStatus !== 'すべて') {
-          const filtered = loadedItems.filter((it) => {
-            if (activeStatus !== 'すべて' && it.status !== activeStatus) {
-              return false;
-            }
-            if (!q) return true;
-            return itemMatchesSearch(it, q);
-          });
-          const sortedMatches = sortItemsListRef.current(
-            filtered,
-            sortOptionRef.current,
-            categoryName
-          );
-          if (prev && sortedMatches.some((it) => it.id === prev)) return prev;
-          return sortedMatches[0]?.id ?? null;
+      try {
+        const loadedItems = await activeBackend.listItems(categoryName);
+        if (
+          workspaceEpochRef.current !== epoch ||
+          selectedCategoryRef.current !== categoryName
+        ) {
+          return;
         }
-        if (prev && loadedItems.some((it) => it.id === prev)) return prev;
-        return loadedItems[0]?.id ?? null;
-      });
 
-      loadCategoryMediaDeferred(activeBackend, categoryName, epoch);
+        setItems(loadedItems);
+        setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
+        setCheckedItemIds((prev) =>
+          prev.filter((id) => loadedItems.some((it) => it.id === id))
+        );
+        setSelectedItemId((prev) =>
+          pickNextItemIdForCategory(loadedItems, categoryName, prev)
+        );
+        setIsCategoryLoading(false);
+
+        loadCategoryMediaDeferred(activeBackend, categoryName, epoch);
+      } finally {
+        if (
+          workspaceEpochRef.current === epoch &&
+          selectedCategoryRef.current === categoryName
+        ) {
+          setIsCategoryLoading(false);
+        }
+      }
     },
-    [loadCategoryMediaDeferred]
+    [loadCategoryMediaDeferred, pickNextItemIdForCategory]
   );
 
   const refreshWorkspace = useCallback(
     async (activeBackend: WorkspaceBackend, preferredCategory?: string | null) => {
       const epoch = ++workspaceEpochRef.current;
-      const cats = await activeBackend.listCategories();
-      if (workspaceEpochRef.current !== epoch) return;
+      setIsWorkspaceLoading(true);
+      setIsCategoryLoading(false);
 
-      setCategories(cats);
-      setCheckedCategories((prev) =>
-        prev.filter((name) => cats.some((c) => c.name === name))
-      );
-
-      const catKey = `${activeBackend.rootName}::categories`;
-      const savedOrder = categoryOrderMapRef.current[catKey] ?? [];
-      const sortedCats = sortCategoriesHierarchically(cats, savedOrder);
-      const catCountMap = new Map<string, number>(
-        cats.map((c) => [c.name, c.itemCount])
-      );
-
-      const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
-      let nextCat: string | null = null;
-      if (preferredCategory && catCountMap.has(preferredCategory)) {
-        nextCat = preferredCategory;
-      } else if (
-        savedSelection?.categoryName &&
-        catCountMap.has(savedSelection.categoryName) &&
-        (catCountMap.get(savedSelection.categoryName) ?? 0) > 0
-      ) {
-        nextCat = savedSelection.categoryName;
-      } else {
-        const firstNonEmpty = sortedCats.find((c) => c.itemCount > 0);
-        nextCat = firstNonEmpty?.name ?? sortedCats[0]?.name ?? null;
-      }
-
-      selectedCategoryRef.current = nextCat;
-      setSelectedCategory(nextCat);
-      setCategoryMedia([]);
-
-      if (nextCat) {
-        const loadedItems = await activeBackend.listItems(nextCat);
+      try {
+        const cats = await activeBackend.listCategories();
         if (workspaceEpochRef.current !== epoch) return;
 
-        setItems(loadedItems);
-        setItemsByCategory({ [nextCat]: loadedItems });
-        setCheckedItemIds((prev) =>
-          prev.filter((id) => loadedItems.some((it) => it.id === id))
+        const catKey = `${activeBackend.rootName}::categories`;
+        const savedOrder = categoryOrderMapRef.current[catKey] ?? [];
+        const sortedCats = sortCategoriesHierarchically(cats, savedOrder);
+        const catCountMap = new Map<string, number>(
+          cats.map((c) => [c.name, c.itemCount])
         );
-        setSelectedItemId((prev) => {
-          if (prev && loadedItems.some((it) => it.id === prev)) return prev;
-          const preferredId =
-            savedSelection?.categoryName === nextCat
-              ? savedSelection.itemId
-              : null;
-          return pickInitialItemId(
-            loadedItems,
-            activeBackend.rootName,
-            nextCat,
-            preferredId
-          );
-        });
 
-        loadCategoryMediaDeferred(activeBackend, nextCat, epoch);
-        scheduleBackgroundCategoryLoad(activeBackend, sortedCats, nextCat, epoch);
-      } else {
-        setItems([]);
-        setItemsByCategory({});
-        setSelectedItemId(null);
+        const savedSelection = loadLastSelectionForRoot(activeBackend.rootName);
+        let nextCat: string | null = null;
+        if (preferredCategory && catCountMap.has(preferredCategory)) {
+          nextCat = preferredCategory;
+        } else if (
+          savedSelection?.categoryName &&
+          catCountMap.has(savedSelection.categoryName) &&
+          (catCountMap.get(savedSelection.categoryName) ?? 0) > 0
+        ) {
+          nextCat = savedSelection.categoryName;
+        } else {
+          const firstNonEmpty = sortedCats.find((c) => c.itemCount > 0);
+          nextCat = firstNonEmpty?.name ?? sortedCats[0]?.name ?? null;
+        }
+
+        if (nextCat) {
+          const loadedItems = await activeBackend.listItems(nextCat);
+          if (workspaceEpochRef.current !== epoch) return;
+
+          selectedCategoryRef.current = nextCat;
+          setCategories(cats);
+          setCheckedCategories((prev) =>
+            prev.filter((name) => cats.some((c) => c.name === name))
+          );
+          setSelectedCategory(nextCat);
+          setCategoryMedia([]);
+          setItems(loadedItems);
+          setItemsByCategory({ [nextCat]: loadedItems });
+          setCheckedItemIds((prev) =>
+            prev.filter((id) => loadedItems.some((it) => it.id === id))
+          );
+          setSelectedItemId((prev) => {
+            if (prev && loadedItems.some((it) => it.id === prev)) return prev;
+            const preferredId =
+              savedSelection?.categoryName === nextCat
+                ? savedSelection.itemId
+                : null;
+            return pickInitialItemId(
+              loadedItems,
+              activeBackend.rootName,
+              nextCat,
+              preferredId
+            );
+          });
+          setIsWorkspaceLoading(false);
+
+          loadCategoryMediaDeferred(activeBackend, nextCat, epoch);
+          scheduleBackgroundCategoryLoad(activeBackend, sortedCats, nextCat, epoch);
+        } else {
+          selectedCategoryRef.current = null;
+          setCategories(cats);
+          setCheckedCategories((prev) =>
+            prev.filter((name) => cats.some((c) => c.name === name))
+          );
+          setSelectedCategory(null);
+          setCategoryMedia([]);
+          setItems([]);
+          setItemsByCategory({});
+          setSelectedItemId(null);
+          setIsWorkspaceLoading(false);
+        }
+      } finally {
+        if (workspaceEpochRef.current === epoch) {
+          setIsWorkspaceLoading(false);
+        }
       }
     },
     [loadCategoryMediaDeferred, scheduleBackgroundCategoryLoad]
@@ -1189,6 +1248,8 @@ export default function App({ initialWorkspace }: AppProps) {
     setSelectedCategory(null);
     setSelectedItemId(null);
     setCategoryMedia([]);
+    setIsWorkspaceLoading(false);
+    setIsCategoryLoading(false);
     setPanelStatusMsg('WORKSPACE CLEARED');
   };
 
@@ -1217,9 +1278,9 @@ export default function App({ initialWorkspace }: AppProps) {
     selectedCategoryRef.current = categoryName;
     setSelectedCategory(categoryName);
     const cached = itemsByCategoryRef.current[categoryName];
-    if (cached) {
-      setItems(cached);
-    }
+    setItems(cached ?? [item]);
+    setSelectedItemId(item.id);
+    setIsCategoryLoading(false);
     setCategoryMedia([]);
 
     const loadedItems = await backend.listItems(categoryName);
@@ -1919,19 +1980,27 @@ export default function App({ initialWorkspace }: AppProps) {
     }
     if (!backend) return;
     await flushPendingSave();
+    const epoch = workspaceEpochRef.current;
     selectedCategoryRef.current = item.categoryName;
-    const [loadedItems, loadedMedia] = await Promise.all([
-      backend.listItems(item.categoryName),
-      backend.listCategoryMedia(item.categoryName),
-    ]);
-    if (selectedCategoryRef.current !== item.categoryName) return;
     setSelectedCategory(item.categoryName);
+    const cached = itemsByCategoryRef.current[item.categoryName];
+    setItems(cached ?? [item]);
+    setSelectedItemId(item.id);
+    setIsCategoryLoading(false);
+    setCategoryMedia([]);
+
+    const loadedItems = await backend.listItems(item.categoryName);
+    if (
+      workspaceEpochRef.current !== epoch ||
+      selectedCategoryRef.current !== item.categoryName
+    ) {
+      return;
+    }
     setItems(loadedItems);
     setItemsByCategory((prev) => ({
       ...prev,
       [item.categoryName]: loadedItems,
     }));
-    setCategoryMedia(loadedMedia);
     if (!isGlobalSearch) {
       setCheckedItemIds((prev) =>
         prev.filter((id) => loadedItems.some((it) => it.id === id))
@@ -1942,6 +2011,7 @@ export default function App({ initialWorkspace }: AppProps) {
         ? item.id
         : loadedItems[0]?.id ?? null
     );
+    loadCategoryMediaDeferred(backend, item.categoryName, epoch);
   };
   handleSelectItemRef.current = handleSelectItem;
 
@@ -3995,6 +4065,7 @@ export default function App({ initialWorkspace }: AppProps) {
           sortOption={sortOption}
           searchQuery={searchQuery}
           isGlobalSearch={isGlobalSearch}
+          isLoading={isWorkspaceLoading || isCategoryLoading}
           onSelectItem={handleSelectItem}
           onToggleCheckItem={handleToggleCheckItem}
           onToggleCheckAll={handleToggleCheckAll}
@@ -4052,7 +4123,7 @@ export default function App({ initialWorkspace }: AppProps) {
           overwriteNotice={overwriteNotice}
           onSaveAs={handleSaveAs}
           hasCategory={categories.length > 0}
-          isLoadingWorkspace={!backend}
+          isLoadingWorkspace={!backend || isWorkspaceLoading || isCategoryLoading}
           canUndo={canUndo}
           canRedo={canRedo}
           onHistoryChange={handleHistoryChange}
