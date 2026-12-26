@@ -23,6 +23,7 @@
     --border-strong: #2E3440;
     --border-main: #232832;
     --border-subtle: #1A1E26;
+    --tree-line: #CBD2DC;
 
     --text-primary: #ECEFF4;
     --text-secondary: #A3ACB9;
@@ -62,6 +63,7 @@
     --border-strong: #6E6E6E;
     --border-main: #8C8C8C;
     --border-subtle: #ADADAD;
+    --tree-line: #2E2E2E;
 
     --text-primary: #141414;
     --text-secondary: #3B3B3B;
@@ -101,6 +103,7 @@
     --border-strong: #4B5563;
     --border-main: #6B7280;
     --border-subtle: #9CA3AF;
+    --tree-line: #1F1F1F;
 
     --text-primary: #111111;
     --text-secondary: #374151;

@@ -46,11 +46,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppLanguage,
   EditorSettings,
   EditorViewMode,
   ItemStatus,
   MarkId,
   MediaAsset,
+  SupportedExtension,
   VisualTextMark,
   WorkspaceItem,
 } from '../types/workspace';
@@ -146,6 +148,22 @@ import {
 import { findMatchRanges } from '../lib/searchHighlight';
 
 const TOC_SIDE_STORAGE_KEY = 'solid-stock-toc-side-v1';
+
+function getFileFormatLabel(
+  extension: SupportedExtension,
+  lang: AppLanguage
+): string {
+  switch (extension) {
+    case 'md':
+      return 'Markdown (.md)';
+    case 'txt':
+      return lang === 'en' ? 'Text (.txt)' : 'テキスト (.txt)';
+    case 'html':
+      return 'HTML (.html)';
+    case 'json':
+      return 'JSON (.json)';
+  }
+}
 
 const BLOCK_ANCESTOR_SELECTOR =
   'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, tr, section, article';
@@ -455,6 +473,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     const pendingPanelHitIdxRef = useRef<number | null>(null);
 
     const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
+    const [speechTocId, setSpeechTocId] = useState<string | null>(null);
+    const speechTocIdRef = useRef<string | null>(null);
+    speechTocIdRef.current = speechTocId;
     const activeTextRef = useRef<string>('');
     const activeSpansRef = useRef<ReadableDomSpan[]>([]);
     const resumeOffsetRef = useRef<number>(0);
@@ -757,6 +778,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       isPausedRef.current = false;
       voiceSwitchedWhilePausedRef.current = false;
       setSpeechState('idle');
+      setSpeechTocId(null);
     }, []);
 
     const resolveRoleSpeechConfig = useCallback((role: TtsRole) => {
@@ -1030,6 +1052,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 isSpeakingRef.current = false;
                 isPausedRef.current = false;
                 setSpeechState('idle');
+                setSpeechTocId(null);
               }
               return;
             }
@@ -1041,6 +1064,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 isSpeakingRef.current = false;
                 isPausedRef.current = false;
                 setSpeechState('idle');
+                setSpeechTocId(null);
               }
               return;
             }
@@ -1052,6 +1076,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           isPausedRef.current = false;
           resumeOffsetRef.current = 0;
           setSpeechState('idle');
+          setSpeechTocId(null);
         }
       },
       [
@@ -1916,6 +1941,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       (tocId: string, selector: string, expandTurnId?: string) => {
         if (!item) return;
         setActiveTocId(tocId);
+        setSpeechTocId(tocId);
 
         const runStart = () => {
           scrollToElementInPreview(selector);
@@ -1977,23 +2003,31 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     const handlePlayFromArchiveTurn = useCallback(
       (turnId: string) => {
+        if (isSpeakingRef.current && speechTocIdRef.current === turnId) {
+          void togglePauseSpeech();
+          return;
+        }
         startPlaybackFromTocTarget(
           turnId,
           `[data-archive-turn-id="${turnId}"]`,
           turnId
         );
       },
-      [startPlaybackFromTocTarget]
+      [startPlaybackFromTocTarget, togglePauseSpeech]
     );
 
     const handlePlayFromMarkdownHeading = useCallback(
       (heading: MarkdownHeadingItem) => {
+        if (isSpeakingRef.current && speechTocIdRef.current === heading.id) {
+          void togglePauseSpeech();
+          return;
+        }
         startPlaybackFromTocTarget(
           heading.id,
           `[data-md-heading-line="${heading.lineIndex}"]`
         );
       },
-      [startPlaybackFromTocTarget]
+      [startPlaybackFromTocTarget, togglePauseSpeech]
     );
 
     useLayoutEffect(() => {
@@ -3382,66 +3416,78 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                     </div>
                   )}
 
-                  {trimmedSearchQuery && (displayedHitCount > 0 || titleMatches) && (
-                    <div
-                      className={`no-print flex shrink-0 items-center border font-mono-tabular text-[11px] ${
+                  <div className="no-print flex shrink-0 items-center gap-2">
+                    {trimmedSearchQuery && (displayedHitCount > 0 || titleMatches) && (
+                      <div
+                        className={`flex shrink-0 items-center border font-mono-tabular text-[11px] ${
+                          isWhiteboard
+                            ? 'border-[#D1D5DB] bg-[#F9FAFB] text-[#374151]'
+                            : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {totalDomHits > 0 ? (
+                          <>
+                            <span className="px-2 py-0.5">
+                              {dict.searchHitsLabel}{' '}
+                              <strong
+                                className={
+                                  isWhiteboard
+                                    ? 'text-[#111827]'
+                                    : 'text-[var(--text-primary)]'
+                                }
+                              >
+                                {activeHitIdx + 1}/{totalDomHits}
+                              </strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => jumpToSearchHit(-1)}
+                              title={dict.searchPrevHitTitle}
+                              aria-label={dict.searchPrevHitTitle}
+                              className={`flex h-6 w-6 items-center justify-center border-l transition-colors ${
+                                isWhiteboard
+                                  ? 'border-[#D1D5DB] hover:bg-[#E5E7EB] text-[#111827]'
+                                  : 'border-[var(--border-main)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => jumpToSearchHit(1)}
+                              title={dict.searchNextHitTitle}
+                              aria-label={dict.searchNextHitTitle}
+                              className={`flex h-6 w-6 items-center justify-center border-l transition-colors ${
+                                isWhiteboard
+                                  ? 'border-[#D1D5DB] hover:bg-[#E5E7EB] text-[#111827]'
+                                  : 'border-[var(--border-main)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        ) : displayedHitCount > 0 ? (
+                          <span className="px-2 py-0.5">
+                            {dict.searchHitsLabel} {displayedHitCount}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5">
+                            {dict.searchTitleMatchOnly}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <span
+                      title={item.fileName}
+                      className={`shrink-0 border px-2 py-0.5 font-mono-tabular text-[10px] font-semibold tracking-wider whitespace-nowrap ${
                         isWhiteboard
-                          ? 'border-[#D1D5DB] bg-[#F9FAFB] text-[#374151]'
+                          ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]'
                           : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
                       }`}
                     >
-                      {totalDomHits > 0 ? (
-                        <>
-                          <span className="px-2 py-0.5">
-                            {dict.searchHitsLabel}{' '}
-                            <strong
-                              className={
-                                isWhiteboard
-                                  ? 'text-[#111827]'
-                                  : 'text-[var(--text-primary)]'
-                              }
-                            >
-                              {activeHitIdx + 1}/{totalDomHits}
-                            </strong>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => jumpToSearchHit(-1)}
-                            title={dict.searchPrevHitTitle}
-                            aria-label={dict.searchPrevHitTitle}
-                            className={`flex h-6 w-6 items-center justify-center border-l transition-colors ${
-                              isWhiteboard
-                                ? 'border-[#D1D5DB] hover:bg-[#E5E7EB] text-[#111827]'
-                                : 'border-[var(--border-main)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => jumpToSearchHit(1)}
-                            title={dict.searchNextHitTitle}
-                            aria-label={dict.searchNextHitTitle}
-                            className={`flex h-6 w-6 items-center justify-center border-l transition-colors ${
-                              isWhiteboard
-                                ? 'border-[#D1D5DB] hover:bg-[#E5E7EB] text-[#111827]'
-                                : 'border-[var(--border-main)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      ) : displayedHitCount > 0 ? (
-                        <span className="px-2 py-0.5">
-                          {dict.searchHitsLabel} {displayedHitCount}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5">
-                          {dict.searchTitleMatchOnly}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                      {getFileFormatLabel(item.extension, settings.lang)}
+                    </span>
+                  </div>
                 </div>
               );
             })()}
@@ -3653,6 +3699,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           headings={markdownHeadings}
                           activeId={activeTocId}
                           speechState={speechState}
+                          speechTocId={speechTocId}
                           showReadButtons={settings.tocShowReadButtons ?? true}
                           whiteboardMode={isWhiteboard}
                           dict={dict}
@@ -3855,6 +3902,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           headings={markdownHeadings}
                           activeId={activeTocId}
                           speechState={speechState}
+                          speechTocId={speechTocId}
                           showReadButtons={settings.tocShowReadButtons ?? true}
                           whiteboardMode={isWhiteboard}
                           dict={dict}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ListTree, Minus, Plus, Volume2, X } from 'lucide-react';
+import { ListTree, Minus, Pause, Play, Plus, Volume2, X } from 'lucide-react';
 import {
   AiSearchArchiveTurn,
   MarkdownHeadingItem,
@@ -15,6 +15,7 @@ interface PreviewTocPanelProps {
   headings?: MarkdownHeadingItem[];
   activeId: string | null;
   speechState?: 'idle' | 'playing' | 'paused';
+  speechTocId?: string | null;
   showReadButtons: boolean;
   whiteboardMode: boolean;
   dict: UiDictionary;
@@ -43,6 +44,7 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
   headings = [],
   activeId,
   speechState = 'idle',
+  speechTocId = null,
   showReadButtons,
   whiteboardMode,
   dict,
@@ -300,30 +302,51 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
                           {displayText}
                         </span>
                       </button>
-                      {showReadButtons && onPlayFromTurn && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPlayFromTurn(turn.id);
-                          }}
-                          title={dict.tocPlayFromHereTitle}
-                          aria-label={dict.tocPlayFromHereTitle}
-                          className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
-                            whiteboardMode
-                              ? 'border-[#E2E8F0] hover:bg-[#F1F5F9]'
-                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface)]'
-                          } ${
-                            isActive && speechState !== 'idle'
-                              ? 'text-[var(--accent)]'
-                              : whiteboardMode
-                              ? 'text-[#64748B] hover:text-[var(--accent)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--accent)]'
-                          }`}
-                        >
-                          <Volume2 className="h-3.5 w-3.5 shrink-0" />
-                        </button>
-                      )}
+                      {showReadButtons && onPlayFromTurn && (() => {
+                        const isPlayingThis =
+                          speechTocId === turn.id && speechState === 'playing';
+                        const isPausedThis =
+                          speechTocId === turn.id && speechState === 'paused';
+                        const btnTitle = isPlayingThis
+                          ? dict.speechPauseTitle
+                          : isPausedThis
+                          ? dict.speechResumeTitle
+                          : dict.tocPlayFromHereTitle;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onPlayFromTurn(turn.id);
+                            }}
+                            title={btnTitle}
+                            aria-label={btnTitle}
+                            className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
+                              whiteboardMode
+                                ? 'border-[#E2E8F0]'
+                                : 'border-[var(--border-subtle)]'
+                            } ${
+                              isPlayingThis
+                                ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                                : isPausedThis
+                                ? whiteboardMode
+                                  ? 'bg-[#F1F5F9] text-[var(--accent)] hover:bg-[#E2E8F0]'
+                                  : 'bg-[var(--bg-surface)] text-[var(--accent)] hover:bg-[var(--bg-hover)]'
+                                : whiteboardMode
+                                ? 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[var(--accent)]'
+                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]'
+                            }`}
+                          >
+                            {isPlayingThis ? (
+                              <Pause className="h-3.5 w-3.5 shrink-0" />
+                            ) : isPausedThis ? (
+                              <Play className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })()}
                     </div>
                   </li>
                 );
@@ -383,30 +406,51 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
                           {h.text}
                         </span>
                       </button>
-                      {showReadButtons && onPlayFromHeading && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPlayFromHeading(h);
-                          }}
-                          title={dict.tocPlayFromHereTitle}
-                          aria-label={dict.tocPlayFromHereTitle}
-                          className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
-                            whiteboardMode
-                              ? 'border-[#E2E8F0] hover:bg-[#F1F5F9]'
-                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface)]'
-                          } ${
-                            isActive && speechState !== 'idle'
-                              ? 'text-[var(--accent)]'
-                              : whiteboardMode
-                              ? 'text-[#64748B] hover:text-[var(--accent)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--accent)]'
-                          }`}
-                        >
-                          <Volume2 className="h-3.5 w-3.5 shrink-0" />
-                        </button>
-                      )}
+                      {showReadButtons && onPlayFromHeading && (() => {
+                        const isPlayingThis =
+                          speechTocId === h.id && speechState === 'playing';
+                        const isPausedThis =
+                          speechTocId === h.id && speechState === 'paused';
+                        const btnTitle = isPlayingThis
+                          ? dict.speechPauseTitle
+                          : isPausedThis
+                          ? dict.speechResumeTitle
+                          : dict.tocPlayFromHereTitle;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onPlayFromHeading(h);
+                            }}
+                            title={btnTitle}
+                            aria-label={btnTitle}
+                            className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
+                              whiteboardMode
+                                ? 'border-[#E2E8F0]'
+                                : 'border-[var(--border-subtle)]'
+                            } ${
+                              isPlayingThis
+                                ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                                : isPausedThis
+                                ? whiteboardMode
+                                  ? 'bg-[#F1F5F9] text-[var(--accent)] hover:bg-[#E2E8F0]'
+                                  : 'bg-[var(--bg-surface)] text-[var(--accent)] hover:bg-[var(--bg-hover)]'
+                                : whiteboardMode
+                                ? 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[var(--accent)]'
+                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]'
+                            }`}
+                          >
+                            {isPlayingThis ? (
+                              <Pause className="h-3.5 w-3.5 shrink-0" />
+                            ) : isPausedThis ? (
+                              <Play className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })()}
                     </div>
                   </li>
                 );

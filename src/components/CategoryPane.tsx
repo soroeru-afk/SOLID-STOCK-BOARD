@@ -214,7 +214,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
   const hasSearchQuery = searchQuery.trim().length > 0;
 
-  const { rootNodes, hasAnySubcategory } = useMemo(() => {
+  const { rootNodes, hasAnySubcategory, parentCategoryNames } = useMemo(() => {
     const nodeMap = new Map<string, CategoryTreeNode>();
     for (const c of categories) {
       nodeMap.set(c.name, {
@@ -234,8 +234,15 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
         roots.push(node);
       }
     }
+    const parentNames = categories
+      .filter((c) => (nodeMap.get(c.name)?.children.length ?? 0) > 0)
+      .map((c) => c.name);
     const anySub = categories.some((c) => getCategoryDepth(c.name) > 0);
-    return { rootNodes: roots, hasAnySubcategory: anySub };
+    return {
+      rootNodes: roots,
+      hasAnySubcategory: anySub,
+      parentCategoryNames: parentNames,
+    };
   }, [categories]);
 
   useEffect(() => {
@@ -321,16 +328,21 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     setExpandedCategories((prev) => ({ ...prev, [name]: !prev[name] }));
   };
 
+  const expandableCategoryNames =
+    catViewMode === 'tree'
+      ? categories.map((c) => c.name)
+      : parentCategoryNames;
+
   const allExpanded =
-    categories.length > 0 &&
-    categories.every((c) => Boolean(expandedCategories[c.name]));
+    expandableCategoryNames.length > 0 &&
+    expandableCategoryNames.every((name) => Boolean(expandedCategories[name]));
 
   const toggleExpandAll = () => {
     if (allExpanded) {
       setExpandedCategories({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const c of categories) next[c.name] = true;
+      for (const name of expandableCategoryNames) next[name] = true;
       setExpandedCategories(next);
     }
   };
@@ -551,7 +563,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
         {isChildBranch && !isLastInBranch && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--border-strong)]"
+            className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--tree-line)]"
           />
         )}
         {dropPos === 'before' && (
@@ -686,12 +698,12 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
               {isLastInBranch && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute -left-3.5 top-0 h-1/2 w-px bg-[var(--border-strong)]"
+                  className="pointer-events-none absolute -left-3.5 -top-0.5 bottom-1/2 w-px bg-[var(--tree-line)]"
                 />
               )}
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--border-strong)]"
+                className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--tree-line)]"
               />
             </>
           )}
@@ -706,16 +718,9 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
             } else {
               onSelectCategory(cat.name);
               if (hasChildren || catViewMode === 'tree') {
-                setExpandedCategories((prev) =>
-                  prev[cat.name] ? prev : { ...prev, [cat.name]: true }
-                );
+                toggleExpandCategory(cat.name);
               }
             }
-          }}
-          onDoubleClick={(e) => {
-            if (disabled || selectMode || isEditing || isConfirming) return;
-            e.stopPropagation();
-            startEditingCategory(cat.name);
           }}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget) return;
@@ -728,9 +733,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
               } else {
                 onSelectCategory(cat.name);
                 if (hasChildren || catViewMode === 'tree') {
-                  setExpandedCategories((prev) =>
-                    prev[cat.name] ? prev : { ...prev, [cat.name]: true }
-                  );
+                  toggleExpandCategory(cat.name);
                 }
               }
             }
@@ -764,7 +767,6 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                   e.stopPropagation();
                   toggleExpandCategory(cat.name);
                 }}
-                onDoubleClick={(e) => e.stopPropagation()}
                 title={dict.expandSubcategoriesTitle}
                 aria-expanded={isExpanded}
                 className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -783,7 +785,6 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
               <div
                 className="flex min-w-0 flex-1 items-center gap-1"
                 onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
               >
                 <input
                   type="text"
@@ -820,7 +821,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left select-none">
                 {selectMode ? (
                   <span
                     className={`flex h-4 w-4 shrink-0 items-center justify-center border transition-colors ${
@@ -891,7 +892,6 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                   <div
                     className="flex items-center gap-1"
                     onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
                   >
                     <button
                       type="button"
@@ -919,7 +919,6 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                         : 'opacity-0 group-hover/row:opacity-100'
                     }`}
                     onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
                   >
                     {node.depth === 0 && (
                       <button
@@ -987,16 +986,16 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                 {(hasChildren || (isExpanded && hasTreeContentBelow)) && (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--border-strong)]"
+                    className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--tree-line)]"
                   />
                 )}
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-0 top-0 h-5 w-px bg-[var(--border-strong)]"
+                  className="pointer-events-none absolute left-0 top-0 h-5 w-px bg-[var(--tree-line)]"
                 />
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-0 top-5 h-px w-3 bg-[var(--border-strong)]"
+                  className="pointer-events-none absolute left-0 top-5 h-px w-3 bg-[var(--tree-line)]"
                 />
                 <form
                   onSubmit={(e) => void handleSubcategorySubmit(e, cat.name)}
@@ -1064,11 +1063,11 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                       <div className="relative px-2 py-1 text-[11px] text-[var(--text-muted)]">
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -left-3.5 top-0 h-1/2 w-px bg-[var(--border-strong)]"
+                          className="pointer-events-none absolute -left-3.5 -top-0.5 bottom-1/2 w-px bg-[var(--tree-line)]"
                         />
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--border-strong)]"
+                          className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--tree-line)]"
                         />
                         {dict.noItemsInCat}
                       </div>
@@ -1090,19 +1089,19 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                       {!isLastItem && (
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--border-strong)]"
+                          className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-[var(--tree-line)]"
                         />
                       )}
                       <div className="relative">
                         {isLastItem && (
                           <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute -left-3.5 top-0 h-1/2 w-px bg-[var(--border-strong)]"
+                            className="pointer-events-none absolute -left-3.5 -top-0.5 bottom-1/2 w-px bg-[var(--tree-line)]"
                           />
                         )}
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--border-strong)]"
+                          className="pointer-events-none absolute -left-3.5 top-1/2 h-px w-3 -translate-y-1/2 bg-[var(--tree-line)]"
                         />
                         <button
                           type="button"
@@ -1419,14 +1418,14 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
         )}
       </div>
 
-      {catViewMode === 'tree' && (
+      {(catViewMode === 'list' || catViewMode === 'tree') && (
         <div className="flex h-7 shrink-0 items-center justify-between border-b border-[var(--border-main)] bg-[var(--bg-surface)] px-2.5">
           <span className="font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
             {dict.categoriesTitle} ({categories.length})
           </span>
           <button
             type="button"
-            disabled={disabled || categories.length === 0}
+            disabled={disabled || expandableCategoryNames.length === 0}
             onClick={toggleExpandAll}
             className="border border-[var(--border-main)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35 whitespace-nowrap"
           >

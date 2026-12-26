@@ -94,11 +94,14 @@ export function getVoicePreset(voiceId: string, label?: string): VoiceParameters
     return { rate: 1.15, pitch: 0.75, volume: 0.65 };
   }
   const combined = `${voiceId} ${label ?? ''}`;
-  if (/ichiro|一郎/i.test(combined)) {
+  if (/ichiro|一郎|イチロー/i.test(combined)) {
     return { rate: 2.0, pitch: 1.3, volume: 1.0 };
   }
-  if (/haruka|遥/i.test(combined)) {
+  if (/haruka|遥|ハルカ/i.test(combined)) {
     return { rate: 1.6, pitch: 1.4, volume: 1.0 };
+  }
+  if (/google/i.test(combined)) {
+    return { rate: 1.2, pitch: 1.1, volume: 1.0 };
   }
   return { rate: 1.0, pitch: 1.0, volume: 1.0 };
 }
@@ -128,11 +131,24 @@ export function resolveVoiceParams(
 }
 
 function getBrowserVoiceTier(name: string): number {
-  if (/ichiro|一郎/i.test(name)) return 0;
-  if (/haruka|遥/i.test(name)) return 1;
+  if (/ichiro|一郎|イチロー/i.test(name)) return 0;
+  if (/haruka|遥|ハルカ/i.test(name)) return 1;
   if (/nanami/i.test(name)) return 2;
   if (/keita/i.test(name)) return 3;
   return 4;
+}
+
+function formatBrowserVoiceDisplayName(name: string): {
+  label: string;
+  shortLabel?: string;
+} {
+  if (/ichiro|一郎|イチロー/i.test(name)) {
+    return { label: 'イチロー', shortLabel: 'イチロー' };
+  }
+  if (/haruka|遥|ハルカ/i.test(name)) {
+    return { label: '遥', shortLabel: '遥' };
+  }
+  return { label: name };
 }
 
 export function extractBrowserVoiceOptions(
@@ -160,9 +176,11 @@ export function extractBrowserVoiceOptions(
     const id = `browser:${key}`;
     if (seen.has(id)) continue;
     seen.add(id);
+    const display = formatBrowserVoiceDisplayName(v.name);
     result.push({
       id,
-      label: v.name,
+      label: display.label,
+      shortLabel: display.shortLabel,
       voiceName: v.name,
       voiceURI: v.voiceURI,
       isLocal: false,
