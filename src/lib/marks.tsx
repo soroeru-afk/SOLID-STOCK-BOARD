@@ -56,6 +56,7 @@ export const DEFAULT_MONO_COLOR_BY_THEME: Record<AppTheme, string> = {
   black: '#ECEFF4',
   gray: '#141414',
   mono: '#111111',
+  paper: '#2B231B',
 };
 
 export function getThemeMonoMarkColor(

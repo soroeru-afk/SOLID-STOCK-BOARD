@@ -234,7 +234,7 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
             aria-pressed={showReadButtons}
             className={`flex h-5 w-6 shrink-0 items-center justify-center border transition-colors ${
               showReadButtons
-                ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                ? 'border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                 : whiteboardMode
                 ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A]'
                 : 'border-[var(--border-main)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'

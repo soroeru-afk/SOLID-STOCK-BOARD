@@ -343,7 +343,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     const allMono = MARK_DEFINITIONS.every((m) =>
       Boolean(settings.markMono?.[m.id])
     );
-    const themeOrder: AppTheme[] = ['black', 'gray', 'mono'];
+    const themeOrder: AppTheme[] = ['black', 'gray', 'mono', 'paper'];
     const anyCustomized = MARK_DEFINITIONS.some(
       (m) => resolveMarkStyle(m.id, settings).isCustomized
     );
@@ -394,12 +394,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
         </div>
 
-        {/* Per-theme monochrome mark colors (BLACK / GRAY / MONO) */}
+        {/* Per-theme monochrome mark colors (BLACK / GRAY / MONO / PAPER) */}
         <div className="space-y-1 border border-[var(--border-main)] bg-[var(--bg-input)] p-1.5">
           <div className="text-[10px] font-medium text-[var(--text-muted)]">
             {dict.markMonoByThemeLabel}
           </div>
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-2 gap-1">
             {themeOrder.map((themeKey) => {
               const customThemeMono = getThemeMonoMarkColor(settings, themeKey);
               const pickerVal =
@@ -1600,7 +1600,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       aria-pressed={findScope === 'all'}
                       className={`py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
                         findScope === 'all'
-                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          ? 'bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
@@ -1616,7 +1616,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       aria-pressed={findScope === 'selection'}
                       className={`border-l border-[var(--border-main)] py-1 text-[10px] font-semibold transition-colors whitespace-nowrap ${
                         findScope === 'selection'
-                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          ? 'bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >

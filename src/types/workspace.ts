@@ -16,7 +16,7 @@ export type EditorViewMode = 'split' | 'edit' | 'preview';
 
 export type SaveState = 'saved' | 'saving' | 'dirty' | 'error';
 
-export type AppTheme = 'black' | 'gray' | 'mono';
+export type AppTheme = 'black' | 'gray' | 'mono' | 'paper';
 
 export type AppLanguage = 'ja' | 'en';
 

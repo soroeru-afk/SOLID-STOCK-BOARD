@@ -2855,7 +2855,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                 }
                 className={`flex h-full items-center gap-1 px-2 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-35 ${
                   speechState === 'playing'
-                    ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                    ? 'bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                     : speechState === 'paused'
                     ? 'bg-[var(--bg-elevated)] text-[var(--accent)]'
                     : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -3084,7 +3084,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                   onClick={() => onChangeViewMode(mode.id)}
                   className={`flex h-full items-center px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     viewMode === mode.id
-                      ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                      ? 'bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >

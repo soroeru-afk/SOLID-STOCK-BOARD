@@ -389,7 +389,7 @@ export const CategoryMoveModal: React.FC<CategoryMoveModalProps> = ({
               type="button"
               disabled={!canConfirm}
               onClick={handleConfirmMove}
-              className="border border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="border border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--btn-accent-text)] transition-colors hover:bg-[var(--btn-accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
             >
               {busy ? dict.movingConfirmBtn : dict.moveConfirmBtn}
             </button>

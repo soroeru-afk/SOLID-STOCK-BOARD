@@ -174,7 +174,8 @@ const THEME_META: Record<
 > = {
   black: { label: 'BLACK', swatch: '#0F1216', themeColor: '#0F1216', next: 'gray' },
   gray: { label: 'GRAY', swatch: '#D5D8DC', themeColor: '#D8D8D8', next: 'mono' },
-  mono: { label: 'MONO', swatch: '#FFFFFF', themeColor: '#FFFFFF', next: 'black' },
+  mono: { label: 'MONO', swatch: '#FFFFFF', themeColor: '#FFFFFF', next: 'paper' },
+  paper: { label: 'PAPER', swatch: '#D95430', themeColor: '#F4EFE6', next: 'black' },
 };
 
 function loadInitialSettings(): EditorSettings {
@@ -184,7 +185,9 @@ function loadInitialSettings(): EditorSettings {
     const parsed = JSON.parse(raw);
     if (parsed.theme === 'white') parsed.theme = 'mono';
     const activeTheme: AppTheme =
-      parsed.theme === 'gray' || parsed.theme === 'mono'
+      parsed.theme === 'gray' ||
+      parsed.theme === 'mono' ||
+      parsed.theme === 'paper'
         ? parsed.theme
         : 'black';
     if (
@@ -4163,7 +4166,7 @@ export default function App({ initialWorkspace }: AppProps) {
                 <div className="border-b border-[var(--border-main)] px-3 py-1.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
                   {dict.themeSwitcherTitle}
                 </div>
-                {(['black', 'gray', 'mono'] as AppTheme[]).map((t) => {
+                {(['black', 'gray', 'mono', 'paper'] as AppTheme[]).map((t) => {
                   const active = settings.theme === t;
                   return (
                     <button
@@ -4230,7 +4233,7 @@ export default function App({ initialWorkspace }: AppProps) {
             type="button"
             onClick={openNewItemModal}
             disabled={!backend}
-            className="flex h-7 items-center gap-1 bg-[var(--btn-primary-bg)] px-2.5 text-[11px] font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="flex h-7 items-center gap-1 bg-[var(--btn-accent-bg)] px-2.5 text-[11px] font-semibold text-[var(--btn-accent-text)] transition-colors hover:bg-[var(--btn-accent-hover)] disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             <Plus className="h-3 w-3" />
             <span>{dict.newItem}</span>
@@ -4654,7 +4657,7 @@ export default function App({ initialWorkspace }: AppProps) {
               </button>
               <button
                 type="submit"
-                className="bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] transition-colors"
+                className="bg-[var(--btn-accent-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-accent-text)] hover:bg-[var(--btn-accent-hover)] transition-colors"
               >
                 {dict.modalSubmit}
               </button>
@@ -4779,7 +4782,7 @@ export default function App({ initialWorkspace }: AppProps) {
               </button>
               <button
                 type="submit"
-                className="bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] transition-colors"
+                className="bg-[var(--btn-accent-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-accent-text)] hover:bg-[var(--btn-accent-hover)] transition-colors"
               >
                 {dict.saveAsSubmit}
               </button>

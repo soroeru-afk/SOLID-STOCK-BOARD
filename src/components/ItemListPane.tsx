@@ -478,7 +478,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
             aria-pressed={selectMode}
             className={`flex h-6 items-center gap-1 border px-2 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
               selectMode
-                ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                ? 'border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                 : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -1164,7 +1164,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                   ? dict.noOtherCategories
                   : dict.moveToCategoryTitle
               }
-              className="flex h-7 items-center gap-1.5 border border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] px-2.5 font-mono-tabular text-[11px] font-semibold text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-35 whitespace-nowrap"
+              className="flex h-7 items-center gap-1.5 border border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] px-2.5 font-mono-tabular text-[11px] font-semibold text-[var(--btn-accent-text)] transition-colors hover:bg-[var(--btn-accent-hover)] disabled:opacity-35 whitespace-nowrap"
             >
               <FolderInput className="h-3.5 w-3.5 shrink-0" />
               <span>{dict.moveToCategoryBtn}</span>

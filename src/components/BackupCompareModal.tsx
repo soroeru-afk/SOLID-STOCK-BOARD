@@ -516,7 +516,7 @@ export const BackupCompareModal: React.FC<BackupCompareModalProps> = ({
                   createEmptyMissingCategories: createEmptyCats,
                 })
               }
-              className="bg-[var(--btn-primary-bg)] px-4 py-1.5 text-xs font-semibold text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-40"
+              className="bg-[var(--btn-accent-bg)] px-4 py-1.5 text-xs font-semibold text-[var(--btn-accent-text)] hover:bg-[var(--btn-accent-hover)] disabled:opacity-40"
             >
               {executing ? dict.backupExecutingBtn : dict.backupExecuteBtn}
             </button>
