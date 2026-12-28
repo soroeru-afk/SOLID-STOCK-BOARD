@@ -10,6 +10,10 @@ import React, {
 import { VisualTextMark, WritingDirection } from '../types/workspace';
 import { buildVisualSegments, getSelectionVisualState } from '../lib/visualMarks';
 import { findMatchRanges } from '../lib/searchHighlight';
+import {
+  hasGeminiCollapsibleMarker,
+  normalizeGeminiCollapsibleBlocks,
+} from '../lib/textTools';
 import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
 
 export interface VisualTextEditorHandle {
@@ -303,6 +307,8 @@ export const VisualTextEditor = forwardRef<
     latestValueRef.current = value;
     const latestMarksRef = useRef(marks);
     latestMarksRef.current = marks;
+    const latestItemIdRef = useRef(itemId);
+    latestItemIdRef.current = itemId;
 
     const emitSelectionInfo = useCallback(
       (sel: { start: number; end: number }) => {
@@ -332,6 +338,10 @@ export const VisualTextEditor = forwardRef<
     const syncDom = useCallback(
       (force = false) => {
         const el = editableRef.current;
+        const itemSwitched = prevItemIdRef.current !== itemId;
+        if (itemSwitched) {
+          composingRef.current = false;
+        }
         if (!el || composingRef.current) return;
 
         const rawScopeSel =
@@ -358,7 +368,6 @@ export const VisualTextEditor = forwardRef<
         });
 
         const currentInfo = collectDomTextInfo(el);
-        const itemSwitched = prevItemIdRef.current !== itemId;
         if (
           !force &&
           !itemSwitched &&
@@ -635,6 +644,7 @@ export const VisualTextEditor = forwardRef<
     );
 
     const commitFromDom = () => {
+      if (prevItemIdRef.current !== latestItemIdRef.current) return;
       const el = editableRef.current;
       if (!el) return;
       const { text } = collectDomTextInfo(el);
@@ -718,11 +728,14 @@ export const VisualTextEditor = forwardRef<
       }
 
       e.preventDefault();
-      const pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(
+      let pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(
         /\r\n?/g,
         '\n'
       );
       if (!pasted) return;
+      if (hasGeminiCollapsibleMarker(pasted)) {
+        pasted = normalizeGeminiCollapsibleBlocks(pasted);
+      }
       const el = editableRef.current;
       const cur = latestValueRef.current;
       const sel =
@@ -803,7 +816,9 @@ export const VisualTextEditor = forwardRef<
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
-            commitFromDom();
+            if (prevItemIdRef.current === latestItemIdRef.current) {
+              commitFromDom();
+            }
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}

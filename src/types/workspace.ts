@@ -106,6 +106,8 @@ export interface WorkspaceBackend {
   mode: 'fsa' | 'virtual';
   rootName: string;
   listCategories: () => Promise<CategoryEntry[]>;
+  readCategoryOrder?: () => Promise<string[] | null>;
+  writeCategoryOrder?: (orderedNames: string[]) => Promise<void>;
   createCategory: (name: string) => Promise<void>;
   renameCategory: (oldName: string, newName: string) => Promise<string>;
   deleteCategory: (name: string) => Promise<void>;

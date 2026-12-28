@@ -136,3 +136,33 @@ export function sortCategoriesHierarchically(
   visit(null);
   return result;
 }
+
+export function stripCategoryNumberPrefix(leaf: string): string {
+  const trimmed = leaf.trim();
+  const patterns = [
+    /^\d{1,3}(?:の\d{1,2})+[_\-\s]*/,
+    /^\d{1,3}(?:[_.\-]\d{1,2})+[_\-\s]+/,
+    /^\d{1,3}(?:[_\-\s]+|\.\s*)/,
+  ];
+  for (const re of patterns) {
+    const m = trimmed.match(re);
+    if (m) {
+      const rest = trimmed.slice(m[0].length).trim();
+      if (rest.length > 0) {
+        return rest;
+      }
+    }
+  }
+  return trimmed;
+}
+
+export function buildRenumberedCategoryLeaf(
+  leaf: string,
+  index: number,
+  totalCount: number
+): string {
+  const padWidth = Math.max(2, String(Math.max(1, totalCount)).length);
+  const prefix = String(index + 1).padStart(padWidth, '0');
+  const base = stripCategoryNumberPrefix(leaf);
+  return `${prefix}_${base}`;
+}

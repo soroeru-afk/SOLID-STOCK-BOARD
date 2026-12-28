@@ -92,6 +92,9 @@ export interface UiDictionary {
   dropTargetRootHint: string;
   dropTargetCatPrefix: string;
   dropTargetIntoBadge: string;
+  renumberCategoriesBtn: string;
+  renumberingBtn: string;
+  renumberCategoriesTitle: string;
 
   // Item List
   unselected: string;
@@ -228,6 +231,18 @@ export interface UiDictionary {
   cleanChat: string;
   cleanChatShort: string;
   cleanChatTitle: string;
+  cleanChatBlockedTitle: string;
+  cleanChatBlockedNotice: string;
+  cleanToMd: string;
+  cleanToMdShort: string;
+  cleanToMdTitle: string;
+  cleanHtmlProtectedTitle: string;
+  cleanHtmlProtectedNotice: string;
+  codeBlockDefaultLabel: string;
+  codeBlockSelectBtn: string;
+  codeBlockSelectTitle: string;
+  codeBlockCopyBtn: string;
+  codeBlockCopiedBtn: string;
   secHistory: string;
   secFindReplace: string;
   findPlaceholder: string;
@@ -508,6 +523,9 @@ const JA: UiDictionary = {
   dropTargetRootHint: '追加先: 最上位（ルート）に新規作成',
   dropTargetCatPrefix: '追加先',
   dropTargetIntoBadge: 'この中へ追加',
+  renumberCategoriesBtn: '連番更新',
+  renumberingBtn: '更新中...',
+  renumberCategoriesTitle: '最上位カテゴリの先頭番号を現在の並び順で 01_ から一括で付け直す',
 
   unselected: '未選択',
   sortAria: '並び替え',
@@ -646,6 +664,18 @@ const JA: UiDictionary = {
   cleanChat: 'CHAT（チャットログ整形）',
   cleanChatShort: 'CHAT',
   cleanChatTitle: '選択範囲（未選択時は全文）のチャットログを読みやすく整形（Undo対応）',
+  cleanChatBlockedTitle: 'すでにMarkdown形式のためCHAT整形は無効です（MD化を戻す場合は「戻る」をご利用ください）',
+  cleanChatBlockedNotice: 'Markdown形式にはCHAT整形を実行できません（元に戻す場合は「戻る」をご利用ください）',
+  cleanToMd: '目次付きMD変換',
+  cleanToMdShort: 'MD化',
+  cleanToMdTitle: '選択範囲（未選択時は全文）の通常テキストを、目次が付くMarkdown形式に変換（Undo対応）',
+  cleanHtmlProtectedTitle: 'HTML形式ファイルのため無効（HTMLレイアウト保護のため変換できません）',
+  cleanHtmlProtectedNotice: 'HTMLデータ保護のため変換を実行できません',
+  codeBlockDefaultLabel: 'PROMPT / CODE',
+  codeBlockSelectBtn: '選択',
+  codeBlockSelectTitle: '枠内のテキストをすべて選択',
+  codeBlockCopyBtn: 'コピー',
+  codeBlockCopiedBtn: 'コピー済',
   secHistory: '04. 履歴・区切り線',
   secFindReplace: '05. 検索・置換',
   findPlaceholder: '検索文字列...',
@@ -920,6 +950,9 @@ const EN: UiDictionary = {
   dropTargetRootHint: 'Target: Top Level (Root)',
   dropTargetCatPrefix: 'Target',
   dropTargetIntoBadge: 'Add Inside',
+  renumberCategoriesBtn: 'RENUMBER',
+  renumberingBtn: 'UPDATING...',
+  renumberCategoriesTitle: 'Renumber top-level categories sequentially from 01_ in current order',
 
   unselected: 'Unselected',
   sortAria: 'Sort items',
@@ -1058,6 +1091,18 @@ const EN: UiDictionary = {
   cleanChat: 'CHAT (FORMAT LOG)',
   cleanChatShort: 'CHAT',
   cleanChatTitle: 'Format copied chat log for selection or entire note (Undoable)',
+  cleanChatBlockedTitle: 'CHAT format is disabled on Markdown documents (use Undo to revert TO MD)',
+  cleanChatBlockedNotice: 'CHAT format cannot run on Markdown documents (use Undo to revert)',
+  cleanToMd: 'TO MD (HEADINGS & TOC)',
+  cleanToMdShort: 'TO MD',
+  cleanToMdTitle: 'Convert plain text in selection or entire note into structured Markdown with headings for TOC (Undoable)',
+  cleanHtmlProtectedTitle: 'Disabled on HTML files (protected to preserve HTML layout)',
+  cleanHtmlProtectedNotice: 'Conversion is blocked on HTML files to preserve layout',
+  codeBlockDefaultLabel: 'PROMPT / CODE',
+  codeBlockSelectBtn: 'SELECT',
+  codeBlockSelectTitle: 'Select all text inside this box',
+  codeBlockCopyBtn: 'COPY',
+  codeBlockCopiedBtn: 'COPIED',
   secHistory: '04. LINE & DIVIDERS',
   secFindReplace: '05. FIND / REPLACE',
   findPlaceholder: 'Find text...',

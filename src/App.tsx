@@ -42,15 +42,21 @@ import {
 import {
   buildSaveAsFileName,
   compareWorkspaceItemsByName,
+  extractAutoTitleFromBody,
   extractMediaReferences,
   extractPreviewText,
   getExtension,
   hasHtmlTitleTag,
+  isHtmlDocumentForGuard,
   isImagePath,
+  isMarkdownFormattedForChatGuard,
+  isPlaceholderTitle,
+  isSingleH1LineWithoutNewline,
   isSupportedTextFile,
   isVideoPath,
   parseFileContent,
   readTextFileSmart,
+  resolveUniqueNewFileName,
   sanitizeFileName,
   sanitizeHtmlFileName,
   serializeFileContent,
@@ -91,6 +97,7 @@ import {
 } from './lib/localEdgeTts';
 import { itemMatchesSearch } from './lib/searchHighlight';
 import {
+  buildRenumberedCategoryLeaf,
   formatCategoryDisplayOption,
   getCategoryAncestorPaths,
   getCategoryLeafName,
@@ -163,11 +170,11 @@ const MIN_EDITOR_WIDTH = 560;
 
 const THEME_META: Record<
   AppTheme,
-  { label: string; swatch: string; next: AppTheme }
+  { label: string; swatch: string; themeColor: string; next: AppTheme }
 > = {
-  black: { label: 'BLACK', swatch: '#0F1216', next: 'gray' },
-  gray: { label: 'GRAY', swatch: '#D5D8DC', next: 'mono' },
-  mono: { label: 'MONO', swatch: '#FFFFFF', next: 'black' },
+  black: { label: 'BLACK', swatch: '#0F1216', themeColor: '#0F1216', next: 'gray' },
+  gray: { label: 'GRAY', swatch: '#D5D8DC', themeColor: '#D8D8D8', next: 'mono' },
+  mono: { label: 'MONO', swatch: '#FFFFFF', themeColor: '#FFFFFF', next: 'black' },
 };
 
 function loadInitialSettings(): EditorSettings {
@@ -260,6 +267,16 @@ export default function App({ initialWorkspace }: AppProps) {
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
 
+  useEffect(() => {
+    const themeColor = THEME_META[settings.theme]?.themeColor || '#0F1216';
+    document.documentElement.setAttribute('data-theme', settings.theme);
+    document.body.style.backgroundColor = themeColor;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', themeColor);
+    }
+  }, [settings.theme]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
   const [panelFindQuery, setPanelFindQuery] = useState('');
@@ -326,6 +343,10 @@ export default function App({ initialWorkspace }: AppProps) {
 
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [lastRenamedIdPair, setLastRenamedIdPair] = useState<{
+    from: string;
+    to: string;
+  } | null>(null);
   const [panelStatusMsg, setPanelStatusMsg] = useState('READY');
   const [overwriteNotice, setOverwriteNotice] = useState<{
     seq: number;
@@ -403,6 +424,8 @@ export default function App({ initialWorkspace }: AppProps) {
   } | null>(null);
   const itemsByCategoryRef = useRef<Record<string, WorkspaceItem[]>>(itemsByCategory);
   itemsByCategoryRef.current = itemsByCategory;
+  const backendRef = useRef<WorkspaceBackend | null>(backend);
+  backendRef.current = backend;
   const categoryOrderMapRef = useRef<Record<string, string[]>>(categoryOrderMap);
   categoryOrderMapRef.current = categoryOrderMap;
   const workspaceEpochRef = useRef(0);
@@ -414,6 +437,8 @@ export default function App({ initialWorkspace }: AppProps) {
   selectedCategoryRef.current = selectedCategory;
   const selectedItemIdRef = useRef<string | null>(selectedItemId);
   selectedItemIdRef.current = selectedItemId;
+  const manualTitleItemIdsRef = useRef<Set<string>>(new Set());
+  const isCreatingItemRef = useRef(false);
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
   const statusFilterRef = useRef(statusFilter);
@@ -554,21 +579,6 @@ export default function App({ initialWorkspace }: AppProps) {
     },
     [paneWidths, settings.showControlPanel]
   );
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.theme);
-    const themeColorMap: Record<AppTheme, string> = {
-      black: '#090B0E',
-      gray: '#CFCFCF',
-      mono: '#FFFFFF',
-    };
-    const themeColor = themeColorMap[settings.theme] || '#090B0E';
-    document.body.style.backgroundColor = themeColor;
-    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-    if (metaThemeColor) {
-      metaThemeColor.setAttribute('content', themeColor);
-    }
-  }, [settings.theme]);
 
   useEffect(() => {
     if (!themeDropdownOpen) return;
@@ -775,7 +785,20 @@ export default function App({ initialWorkspace }: AppProps) {
         if (workspaceEpochRef.current !== epoch) return;
 
         const catKey = `${activeBackend.rootName}::categories`;
-        const savedOrder = categoryOrderMapRef.current[catKey] ?? [];
+        let savedOrder = categoryOrderMapRef.current[catKey] ?? [];
+        if (activeBackend.readCategoryOrder) {
+          const folderOrder = await activeBackend.readCategoryOrder();
+          if (workspaceEpochRef.current !== epoch) return;
+          if (folderOrder !== null) {
+            savedOrder = folderOrder;
+            const nextMap = { ...categoryOrderMapRef.current, [catKey]: folderOrder };
+            categoryOrderMapRef.current = nextMap;
+            setCategoryOrderMap(nextMap);
+            kvSet(CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(nextMap));
+          } else if (savedOrder.length > 0 && activeBackend.writeCategoryOrder) {
+            void activeBackend.writeCategoryOrder(savedOrder);
+          }
+        }
         const sortedCats = sortCategoriesHierarchically(cats, savedOrder);
         const catCountMap = new Map<string, number>(
           cats.map((c) => [c.name, c.itemCount])
@@ -929,89 +952,163 @@ export default function App({ initialWorkspace }: AppProps) {
     [backend?.rootName]
   );
 
-  const flushPendingSave = useCallback(async (): Promise<
-    { saved: WorkspaceItem } | { error: true } | null
-  > => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const pending = dirtyItemRef.current;
-    if (!pending || !backend) return null;
+  const flushPendingSave = useCallback(
+    async (
+      reason: 'timer' | 'explicit' = 'explicit'
+    ): Promise<{ saved: WorkspaceItem } | { error: true } | null> => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const pending = dirtyItemRef.current;
+      if (!pending || !backend) return null;
 
-    dirtyItemRef.current = null;
-    const trimmedTitle = pending.item.title.trim();
-    const catItems = itemsByCategoryRef.current[pending.item.categoryName] ?? [];
-    const fallbackSaveTitle =
-      pending.item.extension === 'html'
-        ? stripExtension(pending.previousFileName) || '無題'
-        : '無題';
-    const effectiveSaveTitle = trimmedTitle || fallbackSaveTitle;
-    const shouldRenameHtmlFile =
-      pending.item.extension === 'html' &&
-      Boolean(pending.titleChanged) &&
-      Boolean(trimmedTitle) &&
-      !hasHtmlTitleTag(pending.item.body);
-
-    const targetFileName = shouldRenameHtmlFile
-      ? resolveUniqueHtmlFileName(
-          trimmedTitle,
-          pending.previousFileName,
-          pending.item.id,
-          catItems
+      dirtyItemRef.current = null;
+      let trimmedTitle = pending.item.title.trim();
+      let autoDerivedTitle: string | null = null;
+      if (
+        !manualTitleItemIdsRef.current.has(pending.item.id) &&
+        isPlaceholderTitle(pending.item.title) &&
+        pending.item.body.trim().length > 0 &&
+        !(
+          reason === 'timer' &&
+          pending.item.extension === 'md' &&
+          isSingleH1LineWithoutNewline(pending.item.body)
         )
-      : pending.previousFileName;
-
-    const itemForDisk: WorkspaceItem = {
-      ...pending.item,
-      title: effectiveSaveTitle,
-      fileName: targetFileName,
-    };
-
-    try {
-      const saved = await backend.saveItem(
-        pending.item.categoryName,
-        itemForDisk,
-        pending.previousFileName
-      );
-
-      if (saved.fileName !== pending.previousFileName) {
-        migrateItemMetadataKeys(
-          pending.item.categoryName,
-          pending.previousFileName,
-          saved.fileName
+      ) {
+        autoDerivedTitle = extractAutoTitleFromBody(
+          pending.item.body,
+          pending.item.extension
         );
+        if (autoDerivedTitle) {
+          trimmedTitle = autoDerivedTitle;
+        }
       }
 
-      const activeDirty = dirtyItemRef.current as {
-        item: WorkspaceItem;
-        previousFileName: string;
-        titleChanged?: boolean;
-      } | null;
-      if (
-        activeDirty &&
-        (activeDirty.item.id === pending.item.id ||
-          activeDirty.item.id === saved.id)
-      ) {
-        dirtyItemRef.current = {
-          ...activeDirty,
-          item: {
-            ...activeDirty.item,
-            id: saved.id,
-            fileName: saved.fileName,
-          },
-          previousFileName: saved.fileName,
-        };
+      const catItems =
+        itemsByCategoryRef.current[pending.item.categoryName] ?? [];
+      const fallbackSaveTitle =
+        pending.item.extension === 'html'
+          ? stripExtension(pending.previousFileName) || '無題'
+          : '無題';
+      const effectiveSaveTitle = trimmedTitle || fallbackSaveTitle;
+      const shouldRenameHtmlFile =
+        pending.item.extension === 'html' &&
+        (Boolean(pending.titleChanged) || Boolean(autoDerivedTitle)) &&
+        Boolean(trimmedTitle) &&
+        !hasHtmlTitleTag(pending.item.body);
+
+      const targetFileName = shouldRenameHtmlFile
+        ? resolveUniqueHtmlFileName(
+            trimmedTitle,
+            pending.previousFileName,
+            pending.item.id,
+            catItems
+          )
+        : pending.previousFileName;
+
+      const itemForDisk: WorkspaceItem = {
+        ...pending.item,
+        title: effectiveSaveTitle,
+        fileName: targetFileName,
+      };
+
+      try {
+        const saved = await backend.saveItem(
+          pending.item.categoryName,
+          itemForDisk,
+          pending.previousFileName
+        );
+
+        if (saved.id !== pending.item.id) {
+          if (manualTitleItemIdsRef.current.has(pending.item.id)) {
+            manualTitleItemIdsRef.current.delete(pending.item.id);
+            manualTitleItemIdsRef.current.add(saved.id);
+          }
+          setLastRenamedIdPair({ from: pending.item.id, to: saved.id });
+        }
+
+        if (saved.fileName !== pending.previousFileName) {
+          migrateItemMetadataKeys(
+            pending.item.categoryName,
+            pending.previousFileName,
+            saved.fileName
+          );
+        }
+
+        const activeDirty = dirtyItemRef.current as {
+          item: WorkspaceItem;
+          previousFileName: string;
+          titleChanged?: boolean;
+        } | null;
+        if (
+          activeDirty &&
+          (activeDirty.item.id === pending.item.id ||
+            activeDirty.item.id === saved.id)
+        ) {
+          const nextActiveTitle =
+            autoDerivedTitle &&
+            !activeDirty.titleChanged &&
+            isPlaceholderTitle(activeDirty.item.title)
+              ? autoDerivedTitle
+              : activeDirty.item.title;
+          dirtyItemRef.current = {
+            ...activeDirty,
+            item: {
+              ...activeDirty.item,
+              id: saved.id,
+              fileName: saved.fileName,
+              title: nextActiveTitle,
+            },
+            previousFileName: saved.fileName,
+          };
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === pending.item.id || it.id === saved.id
+                ? {
+                    ...it,
+                    id: saved.id,
+                    fileName: saved.fileName,
+                    title: nextActiveTitle,
+                    rawContent: saved.rawContent,
+                  }
+                : it
+            )
+          );
+          setItemsByCategory((prev) => {
+            const catList = prev[pending.item.categoryName];
+            if (!catList) return prev;
+            return {
+              ...prev,
+              [pending.item.categoryName]: catList.map((it) =>
+                it.id === pending.item.id || it.id === saved.id
+                  ? {
+                      ...it,
+                      id: saved.id,
+                      fileName: saved.fileName,
+                      title: nextActiveTitle,
+                      rawContent: saved.rawContent,
+                    }
+                  : it
+              ),
+            };
+          });
+          setSelectedItemId((prev) =>
+            prev === pending.item.id ? saved.id : prev
+          );
+          return { saved };
+        }
+
+        const nextUiItem: WorkspaceItem =
+          trimmedTitle === ''
+            ? { ...saved, title: pending.item.title }
+            : autoDerivedTitle
+            ? { ...saved, title: autoDerivedTitle }
+            : saved;
+
         setItems((prev) =>
           prev.map((it) =>
-            it.id === pending.item.id || it.id === saved.id
-              ? {
-                  ...it,
-                  id: saved.id,
-                  fileName: saved.fileName,
-                  rawContent: saved.rawContent,
-                }
-              : it
+            it.id === pending.item.id || it.id === saved.id ? nextUiItem : it
           )
         );
         setItemsByCategory((prev) => {
@@ -1020,52 +1117,21 @@ export default function App({ initialWorkspace }: AppProps) {
           return {
             ...prev,
             [pending.item.categoryName]: catList.map((it) =>
-              it.id === pending.item.id || it.id === saved.id
-                ? {
-                    ...it,
-                    id: saved.id,
-                    fileName: saved.fileName,
-                    rawContent: saved.rawContent,
-                  }
-                : it
+              it.id === pending.item.id || it.id === saved.id ? nextUiItem : it
             ),
           };
         });
         setSelectedItemId((prev) =>
           prev === pending.item.id ? saved.id : prev
         );
-        return { saved };
+        return { saved: nextUiItem };
+      } catch {
+        setPanelStatusMsg('SAVE ERROR');
+        return { error: true };
       }
-
-      const nextUiItem: WorkspaceItem =
-        trimmedTitle === ''
-          ? { ...saved, title: pending.item.title }
-          : saved;
-
-      setItems((prev) =>
-        prev.map((it) =>
-          it.id === pending.item.id || it.id === saved.id ? nextUiItem : it
-        )
-      );
-      setItemsByCategory((prev) => {
-        const catList = prev[pending.item.categoryName];
-        if (!catList) return prev;
-        return {
-          ...prev,
-          [pending.item.categoryName]: catList.map((it) =>
-            it.id === pending.item.id || it.id === saved.id ? nextUiItem : it
-          ),
-        };
-      });
-      setSelectedItemId((prev) =>
-        prev === pending.item.id ? saved.id : prev
-      );
-      return { saved: nextUiItem };
-    } catch {
-      setPanelStatusMsg('SAVE ERROR');
-      return { error: true };
-    }
-  }, [backend, migrateItemMetadataKeys, resolveUniqueHtmlFileName]);
+    },
+    [backend, migrateItemMetadataKeys, resolveUniqueHtmlFileName]
+  );
 
   useEffect(() => {
     if (initialWorkspace) return;
@@ -1256,6 +1322,7 @@ export default function App({ initialWorkspace }: AppProps) {
   const handleSelectCategory = async (name: string) => {
     if (!backend || name === selectedCategory) return;
     await flushPendingSave();
+    setLastRenamedIdPair(null);
     selectedCategoryRef.current = name;
     setSelectedCategory(name);
     await loadCategoryContents(backend, name);
@@ -1269,11 +1336,13 @@ export default function App({ initialWorkspace }: AppProps) {
     if (categoryName === selectedCategory) {
       if (item.id !== selectedItemId) {
         await flushPendingSave();
+        setLastRenamedIdPair(null);
         setSelectedItemId(item.id);
       }
       return;
     }
     await flushPendingSave();
+    setLastRenamedIdPair(null);
     const epoch = workspaceEpochRef.current;
     selectedCategoryRef.current = categoryName;
     setSelectedCategory(categoryName);
@@ -1309,15 +1378,18 @@ export default function App({ initialWorkspace }: AppProps) {
   );
 
   const updateCategoryOrderList = useCallback(
-    (orderedNames: string[]) => {
-      const key = getCategoryOrderKey();
-      setCategoryOrderMap((prev) => {
-        const next = { ...prev, [key]: orderedNames };
-        kvSet(CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(next));
-        return next;
-      });
+    async (orderedNames: string[]) => {
+      const activeBackend = backendRef.current;
+      const key = `${activeBackend?.rootName ?? 'default'}::categories`;
+      const next = { ...categoryOrderMapRef.current, [key]: orderedNames };
+      categoryOrderMapRef.current = next;
+      setCategoryOrderMap(next);
+      kvSet(CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(next));
+      if (activeBackend?.writeCategoryOrder) {
+        await activeBackend.writeCategoryOrder(orderedNames);
+      }
     },
-    [getCategoryOrderKey]
+    []
   );
 
   const handleToggleCheckCategory = useCallback(
@@ -1561,7 +1633,7 @@ export default function App({ initialWorkspace }: AppProps) {
           nextOrder = mergedForFlatten;
         }
       }
-      updateCategoryOrderList(flattenCategoryTreeByParent(nextOrder));
+      await updateCategoryOrderList(flattenCategoryTreeByParent(nextOrder));
 
       if (actualMoved.length > 0) {
         const rootPrefix = `${backend.rootName}::`;
@@ -1701,6 +1773,16 @@ export default function App({ initialWorkspace }: AppProps) {
         return;
       }
 
+      const isDraggingTopLevel = movingList.some(
+        (n) => getCategoryParent(n) === null
+      );
+      if (
+        isDraggingTopLevel &&
+        (position === 'into' || getCategoryParent(targetName) !== null)
+      ) {
+        return;
+      }
+
       if (position === 'into') {
         await handleMoveCategoriesToParent(movingList, targetName);
         return;
@@ -1785,7 +1867,7 @@ export default function App({ initialWorkspace }: AppProps) {
         )
       : [];
     if (toAdd.length > 0) {
-      updateCategoryOrderList(
+      await updateCategoryOrderList(
         flattenCategoryTreeByParent([...currentOrder, ...toAdd])
       );
     }
@@ -1803,7 +1885,7 @@ export default function App({ initialWorkspace }: AppProps) {
       categoryOrderMap[key] && categoryOrderMap[key].length > 0
         ? categoryOrderMap[key]
         : orderedCategories.map((c) => c.name);
-    updateCategoryOrderList(
+    await updateCategoryOrderList(
       currentOrder.map((n) => replaceCategoryPrefix(n, oldName, safeNewName))
     );
 
@@ -1876,6 +1958,183 @@ export default function App({ initialWorkspace }: AppProps) {
     setPanelStatusMsg(`RENAMED CAT: ${safeNewName}`);
   };
 
+  const handleRenumberCategories = async (): Promise<Record<string, string>> => {
+    if (!backend) return {};
+    await flushPendingSave();
+
+    const rootCats = orderedCategories.filter(
+      (c) => getCategoryParent(c.name) === null
+    );
+    if (rootCats.length === 0) return {};
+
+    const plan = rootCats.map((c, idx) => ({
+      oldName: c.name,
+      newName: buildRenumberedCategoryLeaf(c.name, idx, rootCats.length),
+    }));
+    const toRename = plan.filter((p) => p.oldName !== p.newName);
+    if (toRename.length === 0) {
+      setPanelStatusMsg(
+        settings.lang === 'en'
+          ? 'CATEGORIES ALREADY NUMBERED'
+          : '連番済みです（変更なし）'
+      );
+      return {};
+    }
+
+    const currentOccupied = new Set(rootCats.map((c) => c.name));
+    const remaining = toRename.map((p) => ({
+      currentName: p.oldName,
+      originalOldName: p.oldName,
+      newName: p.newName,
+    }));
+    const renameRecord: Record<string, string> = {};
+    const stamp = Date.now();
+    let tmpIdx = 0;
+
+    while (remaining.length > 0) {
+      const freeIdx = remaining.findIndex(
+        (item) => !currentOccupied.has(item.newName)
+      );
+      if (freeIdx !== -1) {
+        const [item] = remaining.splice(freeIdx, 1);
+        const finalName = await backend.renameCategory(
+          item.currentName,
+          item.newName
+        );
+        currentOccupied.delete(item.currentName);
+        currentOccupied.add(finalName);
+        renameRecord[item.originalOldName] = finalName;
+      } else {
+        const item = remaining[0];
+        let tempCandidate = `__ssb_tmp_${stamp}_${tmpIdx++}`;
+        while (currentOccupied.has(tempCandidate)) {
+          tempCandidate = `__ssb_tmp_${stamp}_${tmpIdx++}`;
+        }
+        const actualTemp = await backend.renameCategory(
+          item.currentName,
+          tempCandidate
+        );
+        currentOccupied.delete(item.currentName);
+        currentOccupied.add(actualTemp);
+        item.currentName = actualTemp;
+      }
+    }
+
+    const mapCatPath = (catPath: string): string => {
+      for (const [oldRoot, newRoot] of Object.entries(renameRecord)) {
+        if (isDescendantOrSelfCategory(catPath, oldRoot)) {
+          return replaceCategoryPrefix(catPath, oldRoot, newRoot);
+        }
+      }
+      return catPath;
+    };
+
+    const key = getCategoryOrderKey();
+    const currentOrder =
+      categoryOrderMap[key] && categoryOrderMap[key].length > 0
+        ? categoryOrderMap[key]
+        : orderedCategories.map((c) => c.name);
+    await updateCategoryOrderList(
+      flattenCategoryTreeByParent(currentOrder.map(mapCatPath))
+    );
+
+    const rootPrefix = `${backend.rootName}::`;
+    setManualOrderMap((prev) => {
+      const next: Record<string, string[]> = {};
+      let changed = false;
+      for (const [k, orderList] of Object.entries(prev)) {
+        if (!k.startsWith(rootPrefix)) {
+          next[k] = orderList;
+          continue;
+        }
+        const catName = k.slice(rootPrefix.length);
+        const nextCat = mapCatPath(catName);
+        if (nextCat !== catName) {
+          changed = true;
+        }
+        next[`${rootPrefix}${nextCat}`] = orderList;
+      }
+      if (!changed) return prev;
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setItemMarksMap((prev) => {
+      const next: Record<string, MarkId> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(rootPrefix)) {
+          next[k] = v;
+          continue;
+        }
+        const rest = k.slice(rootPrefix.length);
+        const slashIdx = rest.lastIndexOf('/');
+        if (slashIdx > 0) {
+          const catName = rest.slice(0, slashIdx);
+          const filePart = rest.slice(slashIdx + 1);
+          const nextCat = mapCatPath(catName);
+          if (nextCat !== catName) {
+            next[`${rootPrefix}${nextCat}/${filePart}`] = v;
+            changed = true;
+            continue;
+          }
+        }
+        next[k] = v;
+      }
+      if (!changed) return prev;
+      kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setVisualMarksMap((prev) => {
+      const next: Record<string, VisualTextMark[]> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(rootPrefix)) {
+          next[k] = v;
+          continue;
+        }
+        const rest = k.slice(rootPrefix.length);
+        const slashIdx = rest.lastIndexOf('/');
+        if (slashIdx > 0) {
+          const catName = rest.slice(0, slashIdx);
+          const filePart = rest.slice(slashIdx + 1);
+          const nextCat = mapCatPath(catName);
+          if (nextCat !== catName) {
+            next[`${rootPrefix}${nextCat}/${filePart}`] = v;
+            changed = true;
+            continue;
+          }
+        }
+        next[k] = v;
+      }
+      if (!changed) return prev;
+      kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setCheckedCategories((prev) => prev.map(mapCatPath));
+
+    if (selectedItemId) {
+      const slashIdx = selectedItemId.lastIndexOf('/');
+      if (slashIdx > 0) {
+        const catPart = selectedItemId.slice(0, slashIdx);
+        const filePart = selectedItemId.slice(slashIdx + 1);
+        const nextCat = mapCatPath(catPart);
+        if (nextCat !== catPart) {
+          setSelectedItemId(`${nextCat}/${filePart}`);
+        }
+      }
+    }
+
+    const nextSelectedCat = selectedCategory
+      ? mapCatPath(selectedCategory)
+      : selectedCategory;
+    await refreshWorkspace(backend, nextSelectedCat);
+    setPanelStatusMsg(`RENUMBERED: ${Object.keys(renameRecord).length} CATEGORIES`);
+    return renameRecord;
+  };
+
   const handleDeleteCategories = async (names: string[]) => {
     if (!backend || names.length === 0) return;
     const rootsToDelete = names.filter(
@@ -1900,7 +2159,7 @@ export default function App({ initialWorkspace }: AppProps) {
     }
 
     const currentOrder = orderedCategories.map((c) => c.name);
-    updateCategoryOrderList(currentOrder.filter((n) => !isDeletedCat(n)));
+    await updateCategoryOrderList(currentOrder.filter((n) => !isDeletedCat(n)));
 
     const rootPrefix = `${backend.rootName}::`;
     setManualOrderMap((prev) => {
@@ -1975,11 +2234,13 @@ export default function App({ initialWorkspace }: AppProps) {
     if (item.categoryName === selectedCategory) {
       if (item.id === selectedItemId) return;
       await flushPendingSave();
+      setLastRenamedIdPair(null);
       setSelectedItemId(item.id);
       return;
     }
     if (!backend) return;
     await flushPendingSave();
+    setLastRenamedIdPair(null);
     const epoch = workspaceEpochRef.current;
     selectedCategoryRef.current = item.categoryName;
     setSelectedCategory(item.categoryName);
@@ -2030,7 +2291,32 @@ export default function App({ initialWorkspace }: AppProps) {
         : false;
 
       const nextBody = patch.body ?? baseItem.body;
-      const nextTitle = patch.title ?? baseItem.title;
+      let nextTitle = patch.title ?? baseItem.title;
+      let nextTitleChanged = prevTitleChanged || patch.title !== undefined;
+      if (patch.title !== undefined) {
+        if (patch.title.trim() && !isPlaceholderTitle(patch.title)) {
+          manualTitleItemIdsRef.current.add(selectedItem.id);
+        }
+      } else if (
+        patch.body !== undefined &&
+        !manualTitleItemIdsRef.current.has(selectedItem.id) &&
+        isPlaceholderTitle(baseItem.title)
+      ) {
+        const canAutoTitleImmediately =
+          nextBody.includes('\n') ||
+          baseItem.extension === 'html' ||
+          baseItem.extension === 'json';
+        if (canAutoTitleImmediately) {
+          const extracted = extractAutoTitleFromBody(
+            nextBody,
+            baseItem.extension
+          );
+          if (extracted) {
+            nextTitle = extracted;
+            nextTitleChanged = true;
+          }
+        }
+      }
       const nextStatus = patch.status ?? baseItem.status;
 
       const updated: WorkspaceItem = {
@@ -2058,14 +2344,14 @@ export default function App({ initialWorkspace }: AppProps) {
       dirtyItemRef.current = {
         item: updated,
         previousFileName: prevFileName,
-        titleChanged: prevTitleChanged || patch.title !== undefined,
+        titleChanged: nextTitleChanged,
       };
 
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
-        flushPendingSave();
+        void flushPendingSave('timer');
       }, 550);
     },
     [selectedItem, backend, flushPendingSave]
@@ -2486,6 +2772,12 @@ export default function App({ initialWorkspace }: AppProps) {
     if (saved.fileName !== item.fileName) {
       migrateItemMetadataKeys(item.categoryName, item.fileName, saved.fileName);
     }
+    if (saved.id !== item.id) {
+      setLastRenamedIdPair({ from: item.id, to: saved.id });
+    }
+    if (!isPlaceholderTitle(trimmed)) {
+      manualTitleItemIdsRef.current.add(saved.id);
+    }
     setItems((prev) =>
       prev.map((it) => (it.id === item.id || it.id === saved.id ? saved : it))
     );
@@ -2748,7 +3040,7 @@ export default function App({ initialWorkspace }: AppProps) {
     }
 
     if (newlyOrdered.length > 0) {
-      updateCategoryOrderList(
+      await updateCategoryOrderList(
         flattenCategoryTreeByParent([...currentOrder, ...newlyOrdered])
       );
     }
@@ -3057,7 +3349,7 @@ export default function App({ initialWorkspace }: AppProps) {
         const existingSet = new Set(currentOrder);
         const additions = importedCategoryOrder.filter((n) => !existingSet.has(n));
         if (additions.length > 0) {
-          updateCategoryOrderList([...currentOrder, ...additions]);
+          await updateCategoryOrderList([...currentOrder, ...additions]);
         }
       }
 
@@ -3126,64 +3418,108 @@ export default function App({ initialWorkspace }: AppProps) {
 
   const handleConfirmCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!backend) return;
-    await flushPendingSave();
+    if (!backend || isCreatingItemRef.current) return;
+    isCreatingItemRef.current = true;
+    try {
+      await flushPendingSave('explicit');
 
-    let targetCategory = newTargetCategory.trim();
-    if (!targetCategory) {
-      targetCategory = '未整理';
-      await backend.createCategory(targetCategory);
+      let targetCategory = newTargetCategory.trim();
+      if (!targetCategory) {
+        targetCategory = '未整理';
+        await backend.createCategory(targetCategory);
+      }
+
+      const existingOnDisk = await backend.listItems(targetCategory);
+      const existingInCache = itemsByCategoryRef.current[targetCategory] ?? [];
+      const existingNamesLower = new Set<string>();
+      for (const it of [...existingOnDisk, ...existingInCache]) {
+        existingNamesLower.add(it.fileName.toLowerCase());
+      }
+      for (const it of items) {
+        if (it.categoryName === targetCategory) {
+          existingNamesLower.add(it.fileName.toLowerCase());
+        }
+      }
+
+      const hasCustomTitle = newTitle.trim().length > 0;
+      const defaultTitle =
+        settings.lang === 'en' ? 'New Idea' : '新規アイデア';
+      const title = newTitle.trim() || defaultTitle;
+      const fileName = resolveUniqueNewFileName(
+        title,
+        newExt,
+        existingNamesLower
+      );
+      const escapedTitle = title
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const initialBody =
+        newExt === 'md'
+          ? hasCustomTitle
+            ? `# ${title}\n\n- [ ] \n`
+            : ''
+          : newExt === 'html'
+          ? `<!DOCTYPE html>\n<html lang="${settings.lang === 'en' ? 'en' : 'ja'}">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapedTitle}</title>\n</head>\n<body>\n  ${hasCustomTitle ? `<h1>${escapedTitle}</h1>\n  ` : ''}<p></p>\n</body>\n</html>\n`
+          : newExt === 'json'
+          ? JSON.stringify(
+              {
+                title,
+                status: '未着手',
+                content: '',
+              },
+              null,
+              2
+            )
+          : hasCustomTitle
+          ? `${title}\n\n`
+          : '';
+
+      const draft: WorkspaceItem = {
+        id: `${targetCategory}/${fileName}`,
+        categoryName: targetCategory,
+        fileName,
+        extension: newExt,
+        title,
+        status: '未着手',
+        body: initialBody,
+        rawContent: initialBody,
+        previewText: extractPreviewText(initialBody, newExt),
+        updatedAt: Date.now(),
+      };
+
+      const saved = await backend.saveItem(targetCategory, draft);
+      setShowNewModal(false);
+      setLastRenamedIdPair(null);
+      if (hasCustomTitle) {
+        manualTitleItemIdsRef.current.add(saved.id);
+      } else {
+        manualTitleItemIdsRef.current.delete(saved.id);
+      }
+
+      const cats = await backend.listCategories();
+      setCategories(cats);
+      selectedCategoryRef.current = targetCategory;
+      setSelectedCategory(targetCategory);
+      const loadedItems = await backend.listItems(targetCategory);
+      const loadedMedia = await backend.listCategoryMedia(targetCategory);
+      setItems(loadedItems);
+      setItemsByCategory((prev) => ({ ...prev, [targetCategory]: loadedItems }));
+      setCategoryMedia(loadedMedia);
+      setSelectedItemId(saved.id);
+      setViewMode('edit');
+      if (newExt === 'md') {
+        handleUpdateSettings({ mdEditMode: 'source' });
+      }
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          editorRef.current?.focusBody();
+        });
+      });
+      setPanelStatusMsg(`CREATED: ${saved.fileName}`);
+    } finally {
+      isCreatingItemRef.current = false;
     }
-
-    const title = newTitle.trim() || (settings.lang === 'en' ? 'New Idea' : '新規アイデア');
-    const fileName = sanitizeFileName(title, newExt);
-    const escapedTitle = title
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-    const initialBody =
-      newExt === 'md'
-        ? `# ${title}\n\n- [ ] \n`
-        : newExt === 'html'
-        ? `<!DOCTYPE html>\n<html lang="${settings.lang === 'en' ? 'en' : 'ja'}">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapedTitle}</title>\n</head>\n<body>\n  <h1>${escapedTitle}</h1>\n  <p></p>\n</body>\n</html>\n`
-        : newExt === 'json'
-        ? JSON.stringify(
-            {
-              title,
-              status: '未着手',
-              content: '',
-            },
-            null,
-            2
-          )
-        : `${title}\n\n`;
-
-    const draft: WorkspaceItem = {
-      id: `${targetCategory}/${fileName}`,
-      categoryName: targetCategory,
-      fileName,
-      extension: newExt,
-      title,
-      status: '未着手',
-      body: initialBody,
-      rawContent: initialBody,
-      previewText: extractPreviewText(initialBody, newExt),
-      updatedAt: Date.now(),
-    };
-
-    const saved = await backend.saveItem(targetCategory, draft);
-    setShowNewModal(false);
-
-    const cats = await backend.listCategories();
-    setCategories(cats);
-    setSelectedCategory(targetCategory);
-    const loadedItems = await backend.listItems(targetCategory);
-    const loadedMedia = await backend.listCategoryMedia(targetCategory);
-    setItems(loadedItems);
-    setItemsByCategory((prev) => ({ ...prev, [targetCategory]: loadedItems }));
-    setCategoryMedia(loadedMedia);
-    setSelectedItemId(saved.id);
-    setPanelStatusMsg(`CREATED: ${saved.fileName}`);
   };
 
   useEffect(() => {
@@ -4028,6 +4364,7 @@ export default function App({ initialWorkspace }: AppProps) {
           onCreateCategory={handleCreateCategory}
           onMoveCategoriesToParent={handleMoveCategoriesToParent}
           onRenameCategory={handleRenameCategory}
+          onRenumberCategories={handleRenumberCategories}
           onDeleteCategories={handleDeleteCategories}
           onImportDroppedToCategory={(categoryName, payload) =>
             importDroppedToCategory(categoryName, payload)
@@ -4129,6 +4466,7 @@ export default function App({ initialWorkspace }: AppProps) {
           onHistoryChange={handleHistoryChange}
           onStatusNotify={setPanelStatusMsg}
           onEditorSelectionChange={setEditorHasSelection}
+          lastRenamedIdPair={lastRenamedIdPair}
         />
 
         {/* Resizer 3: Editor <-> ControlPanel (only when panel is open) */}
@@ -4150,6 +4488,20 @@ export default function App({ initialWorkspace }: AppProps) {
           lineCount={lineCount}
           statusMessage={panelStatusMsg}
           hasActiveItem={Boolean(selectedItem)}
+          chatDisabledByMarkdown={Boolean(
+            selectedItem &&
+              isMarkdownFormattedForChatGuard(
+                selectedItem.body,
+                selectedItem.extension
+              )
+          )}
+          htmlProtected={Boolean(
+            selectedItem &&
+              isHtmlDocumentForGuard(
+                selectedItem.body,
+                selectedItem.extension
+              )
+          )}
           canUndo={canUndo}
           canRedo={canRedo}
           onUndo={() => editorRef.current?.undo()}

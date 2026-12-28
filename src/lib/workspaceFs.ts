@@ -232,8 +232,20 @@ function inferMimeFromName(fileName: string, fallbackMime?: string): string {
   return 'application/octet-stream';
 }
 
+const WORKSPACE_META_FILE = '.solid-stock-board-meta.json';
+
 export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBackend {
   const objectUrlCache = new Map<string, string>();
+  let metaQueue: Promise<void> = Promise.resolve();
+
+  const enqueueMetaOp = <T,>(fn: () => Promise<T>): Promise<T> => {
+    const run = metaQueue.then(fn, fn);
+    metaQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  };
 
   function resolveCategoryParts(rawPath: string): string[] {
     const parts = parseCategorySegments(rawPath);
@@ -302,6 +314,62 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
       };
       await collect(rootHandle, '');
       return categories.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    },
+
+    async readCategoryOrder(): Promise<string[] | null> {
+      return enqueueMetaOp(async () => {
+        try {
+          const handle = await rootHandle.getFileHandle(WORKSPACE_META_FILE, {
+            create: false,
+          });
+          const file = await handle.getFile();
+          const raw = await file.text();
+          const parsed = JSON.parse(raw) as { categoryOrder?: unknown };
+          if (parsed && Array.isArray(parsed.categoryOrder)) {
+            return parsed.categoryOrder.filter(
+              (n): n is string => typeof n === 'string' && Boolean(n.trim())
+            );
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      });
+    },
+
+    async writeCategoryOrder(orderedNames: string[]): Promise<void> {
+      return enqueueMetaOp(async () => {
+        try {
+          let existingObj: Record<string, unknown> = {};
+          try {
+            const readHandle = await rootHandle.getFileHandle(
+              WORKSPACE_META_FILE,
+              { create: false }
+            );
+            const file = await readHandle.getFile();
+            const parsed = JSON.parse(await file.text());
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              existingObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // No existing meta file yet
+          }
+          const payload = {
+            ...existingObj,
+            version: 1,
+            updatedAt: Date.now(),
+            categoryOrder: orderedNames,
+          };
+          const handle = await rootHandle.getFileHandle(WORKSPACE_META_FILE, {
+            create: true,
+          });
+          const writable = await handle.createWritable();
+          await writable.write(JSON.stringify(payload, null, 2));
+          await writable.close();
+        } catch {
+          // Ignore write failures if permission is read-only or unavailable
+        }
+      });
     },
 
     async createCategory(name: string): Promise<void> {

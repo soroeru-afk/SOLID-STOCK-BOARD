@@ -6,6 +6,7 @@ import {
   Download,
   FolderOpen,
   GripVertical,
+  ListTree,
   MessageSquare,
   Play,
   RefreshCw,
@@ -132,12 +133,16 @@ interface ControlPanelProps {
   lineCount: number;
   statusMessage: string;
   hasActiveItem: boolean;
+  chatDisabledByMarkdown?: boolean;
+  htmlProtected?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
   onTransformText: (mode: 'case' | 'width' | 'kana') => void;
-  onCleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
+  onCleanText: (
+    mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat' | 'to_md'
+  ) => void;
   onInsertDivider: (divider: string) => void;
   findQuery: string;
   onFindQueryChange: (query: string) => void;
@@ -171,6 +176,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   lineCount,
   statusMessage,
   hasActiveItem,
+  chatDisabledByMarkdown = false,
+  htmlProtected = false,
   canUndo,
   canRedo,
   onUndo,
@@ -1451,14 +1458,35 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!hasActiveItem}
+                  disabled={!hasActiveItem || chatDisabledByMarkdown || htmlProtected}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onCleanText('chat')}
-                  title={dict.cleanChatTitle}
+                  title={
+                    htmlProtected
+                      ? dict.cleanHtmlProtectedTitle
+                      : chatDisabledByMarkdown
+                      ? dict.cleanChatBlockedTitle
+                      : dict.cleanChatTitle
+                  }
                   className="col-span-2 flex items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-input)] py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
                 >
                   <MessageSquare className="h-3 w-3 shrink-0 text-[var(--accent)]" />
                   <span>{dict.cleanChat}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasActiveItem || htmlProtected}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onCleanText('to_md')}
+                  title={
+                    htmlProtected
+                      ? dict.cleanHtmlProtectedTitle
+                      : dict.cleanToMdTitle
+                  }
+                  className="col-span-2 flex items-center justify-center gap-1.5 border border-[var(--border-main)] bg-[var(--bg-input)] py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <ListTree className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                  <span>{dict.cleanToMd}</span>
                 </button>
               </div>
             )}

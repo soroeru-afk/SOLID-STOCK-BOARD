@@ -40,6 +40,7 @@ import {
   getCategoryLeafName,
   getCategoryParent,
   isDescendantOrSelfCategory,
+  replaceCategoryPrefix,
   sanitizeCategorySegment,
 } from '../lib/categoryPath';
 import {
@@ -84,6 +85,7 @@ interface CategoryPaneProps {
     targetParent: string | null
   ) => Promise<void>;
   onRenameCategory: (oldName: string, newName: string) => Promise<void>;
+  onRenumberCategories: () => Promise<Record<string, string> | void>;
   onDeleteCategories: (names: string[]) => Promise<void>;
   onImportDroppedToCategory: (
     categoryName: string | undefined,
@@ -158,6 +160,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   onCreateCategory,
   onMoveCategoriesToParent,
   onRenameCategory,
+  onRenumberCategories,
   onDeleteCategories,
   onImportDroppedToCategory,
   itemsByCategory,
@@ -198,6 +201,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   );
   const [moveModalBusy, setMoveModalBusy] = useState(false);
   const [moveModalError, setMoveModalError] = useState<string | null>(null);
+  const [renumbering, setRenumbering] = useState(false);
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [dragOverCategory, setDragOverCategory] = useState<string | null>(null);
@@ -545,9 +549,13 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
 
     const getCategoryDropPosition = (
       rect: DOMRect,
-      clientY: number
+      clientY: number,
+      allowInto: boolean
     ): 'before' | 'after' | 'into' => {
       const ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+      if (!allowInto) {
+        return ratio < 0.5 ? 'before' : 'after';
+      }
       if (ratio < 0.25) return 'before';
       if (ratio > 0.75) return 'after';
       return 'into';
@@ -601,11 +609,21 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
               ) {
                 return;
               }
+              const isDraggingTopLevel = movingRoots.some(
+                (root) => getCategoryParent(root) === null
+              );
+              if (isDraggingTopLevel && node.depth > 0) {
+                return;
+              }
               e.preventDefault();
               e.stopPropagation();
               e.dataTransfer.dropEffect = 'move';
               const rect = e.currentTarget.getBoundingClientRect();
-              const pos = getCategoryDropPosition(rect, e.clientY);
+              const pos = getCategoryDropPosition(
+                rect,
+                e.clientY,
+                !isDraggingTopLevel
+              );
               if (
                 dropIndicator?.target !== cat.name ||
                 dropIndicator?.position !== pos
@@ -648,7 +666,6 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                 draggingCategoryRef.current ||
                 e.dataTransfer.getData(CATEGORY_DRAG_MIME);
               const rect = e.currentTarget.getBoundingClientRect();
-              const pos = getCategoryDropPosition(rect, e.clientY);
               e.preventDefault();
               e.stopPropagation();
               draggingCategoryRef.current = null;
@@ -664,6 +681,17 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
               ) {
                 return;
               }
+              const isDraggingTopLevel = movingRoots.some(
+                (root) => getCategoryParent(root) === null
+              );
+              if (isDraggingTopLevel && node.depth > 0) {
+                return;
+              }
+              const pos = getCategoryDropPosition(
+                rect,
+                e.clientY,
+                !isDraggingTopLevel
+              );
               void (async () => {
                 try {
                   setError(null);
@@ -1419,18 +1447,65 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
       </div>
 
       {(catViewMode === 'list' || catViewMode === 'tree') && (
-        <div className="flex h-7 shrink-0 items-center justify-between border-b border-[var(--border-main)] bg-[var(--bg-surface)] px-2.5">
-          <span className="font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+        <div className="flex h-7 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-main)] bg-[var(--bg-surface)] px-2.5">
+          <span className="min-w-0 truncate font-mono-tabular text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
             {dict.categoriesTitle} ({categories.length})
           </span>
-          <button
-            type="button"
-            disabled={disabled || expandableCategoryNames.length === 0}
-            onClick={toggleExpandAll}
-            className="border border-[var(--border-main)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35 whitespace-nowrap"
-          >
-            {allExpanded ? dict.collapseAllCats : dict.expandAllCats}
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled || renumbering || rootNodes.length === 0}
+              onClick={async () => {
+                if (renumbering) return;
+                setRenumbering(true);
+                setError(null);
+                try {
+                  const renameRecord = await onRenumberCategories();
+                  if (renameRecord && Object.keys(renameRecord).length > 0) {
+                    setExpandedCategories((prev) => {
+                      const next: Record<string, boolean> = {};
+                      for (const [k, v] of Object.entries(prev)) {
+                        if (!v) continue;
+                        let mapped = k;
+                        for (const [oldRoot, newRoot] of Object.entries(
+                          renameRecord
+                        )) {
+                          if (isDescendantOrSelfCategory(k, oldRoot)) {
+                            mapped = replaceCategoryPrefix(
+                              k,
+                              oldRoot,
+                              newRoot
+                            );
+                            break;
+                          }
+                        }
+                        next[mapped] = true;
+                      }
+                      return next;
+                    });
+                  }
+                } catch (err) {
+                  setError(
+                    err instanceof Error ? err.message : dict.createFailedError
+                  );
+                } finally {
+                  setRenumbering(false);
+                }
+              }}
+              title={dict.renumberCategoriesTitle}
+              className="border border-[var(--border-main)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35 whitespace-nowrap"
+            >
+              {renumbering ? dict.renumberingBtn : dict.renumberCategoriesBtn}
+            </button>
+            <button
+              type="button"
+              disabled={disabled || expandableCategoryNames.length === 0}
+              onClick={toggleExpandAll}
+              className="border border-[var(--border-main)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35 whitespace-nowrap"
+            >
+              {allExpanded ? dict.collapseAllCats : dict.expandAllCats}
+            </button>
+          </div>
         </div>
       )}
 

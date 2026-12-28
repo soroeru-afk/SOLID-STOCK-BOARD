@@ -4,6 +4,7 @@ import {
   extractYouTubeId,
   isVideoPath,
   looksLikeHtmlContent,
+  looksLikeMarkdownText,
   sanitizeHtmlForPreview,
 } from './markdown';
 import { buildVisualSegments } from './visualMarks';
@@ -584,7 +585,13 @@ export function buildRichPrintBlocks(params: {
     };
   }
 
-  if (extension === 'txt') {
+  const isTxtAsMarkdown =
+    extension === 'txt' &&
+    !shouldRenderAsHtml &&
+    visualMarks.length === 0 &&
+    looksLikeMarkdownText(content);
+
+  if (extension === 'txt' && !isTxtAsMarkdown) {
     if (!content) {
       return {
         blocks: [

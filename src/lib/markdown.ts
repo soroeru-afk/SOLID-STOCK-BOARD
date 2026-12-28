@@ -185,6 +185,159 @@ export function looksLikeHtmlContent(text: string): boolean {
   return false;
 }
 
+export function looksLikeMarkdownText(text: string): boolean {
+  if (!text || !text.trim()) return false;
+  if (looksLikeHtmlContent(text)) return false;
+
+  const sample = text.length > 65536 ? text.slice(0, 65536) : text;
+  const lines = sample.split(/\r?\n/);
+
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let h1Count = 0;
+  let h2h3Count = 0;
+  let listCount = 0;
+  let boldCount = 0;
+  let hrCount = 0;
+  let fenceCount = 0;
+  let closedFenceCount = 0;
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    const trimmed = line.trim();
+
+    if (fenceChar) {
+      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+        closedFenceCount++;
+      }
+      continue;
+    }
+
+    const openMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch) {
+      const marker = openMatch[1];
+      const info = openMatch[2];
+      const ch = marker[0] as '`' | '~';
+      if (!(ch === '`' && info.includes('`'))) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        fenceCount++;
+        continue;
+      }
+    }
+
+    if (/^#{2,3}\s+[^#\s]/.test(trimmed) && /[\p{L}\p{N}]/u.test(trimmed)) {
+      h2h3Count++;
+    } else if (/^#\s+[^#\s]/.test(trimmed) && /[\p{L}\p{N}]/u.test(trimmed)) {
+      h1Count++;
+    } else if (/^(?:[-*]\s+\S|\d+\.\s+\S)/.test(trimmed)) {
+      listCount++;
+    } else if (trimmed === '---') {
+      hrCount++;
+    }
+
+    if (/\*\*[^*\n]+\*\*/.test(line)) {
+      boldCount++;
+    }
+  }
+
+  if (h2h3Count >= 1 || closedFenceCount >= 1) return true;
+  if (h1Count >= 1 && (listCount >= 1 || boldCount >= 1 || hrCount >= 1 || fenceCount >= 1)) {
+    return true;
+  }
+  return false;
+}
+
+export function isHtmlDocumentForGuard(
+  text: string,
+  extension?: SupportedExtension
+): boolean {
+  if (extension === 'html') return true;
+  return Boolean(text && looksLikeHtmlContent(text));
+}
+
+export function isMarkdownFormattedForChatGuard(
+  text: string,
+  extension?: SupportedExtension
+): boolean {
+  if (!text || !text.trim()) return false;
+  if (looksLikeMarkdownText(text)) return true;
+
+  const sample = text.length > 65536 ? text.slice(0, 65536) : text;
+  const lines = sample.split(/\r?\n/);
+
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let hasFence = false;
+  let hasAtxHeading = false;
+  let hasTable = false;
+  let listCount = 0;
+  let boldCount = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, '');
+    const trimmed = line.trim();
+
+    if (fenceChar) {
+      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch) {
+      const marker = openMatch[1];
+      const info = openMatch[2];
+      const ch = marker[0] as '`' | '~';
+      if (!(ch === '`' && info.includes('`'))) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        hasFence = true;
+        continue;
+      }
+    }
+
+    if (/^#{1,6}\s+[^#\s]/.test(trimmed) && /[\p{L}\p{N}]/u.test(trimmed)) {
+      hasAtxHeading = true;
+    }
+    if (
+      i + 1 < lines.length &&
+      /^\|?.+\|.+\|?$/.test(trimmed) &&
+      /^\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?$/.test(
+        lines[i + 1].trim()
+      )
+    ) {
+      hasTable = true;
+    }
+    if (/^(?:[-*]\s+\S|\d+\.\s+\S)/.test(trimmed)) {
+      listCount++;
+    }
+    if (/\*\*[^*\n]+\*\*/.test(line)) {
+      boldCount++;
+    }
+  }
+
+  if (hasTable || hasFence) return true;
+  if (extension === 'md' && (hasAtxHeading || (listCount >= 1 && boldCount >= 1))) {
+    return true;
+  }
+  return false;
+}
+
 export function sanitizeHtmlForPreview(rawHtml: string): string {
   return rawHtml
     .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
@@ -1005,4 +1158,234 @@ export function preprocessCjkEmphasis(markdown: string): {
   }
   return { text: outLines.join('\n'), sentinel };
 }
+
+const PLACEHOLDER_TITLES_LOWER = new Set([
+  '新規アイデア',
+  '新規ファイル',
+  '無題',
+  'new idea',
+  'new file',
+  'untitled',
+]);
+
+export function isPlaceholderTitle(title: string): boolean {
+  const normalized = title.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!normalized) return true;
+  return PLACEHOLDER_TITLES_LOWER.has(normalized);
+}
+
+export function isSingleH1LineWithoutNewline(body: string): boolean {
+  if (!body || body.includes('\n') || body.includes('\r')) return false;
+  return /^#\s+/.test(body.trimStart());
+}
+
+function cleanAutoTitleCandidate(raw: string, maxLen = 80): string {
+  const cleaned = raw
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+#+\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+  return cleaned.slice(0, maxLen).trim();
+}
+
+export function extractAutoTitleFromBody(
+  body: string,
+  extension: SupportedExtension
+): string | null {
+  if (!body || !body.trim()) return null;
+
+  if (extension === 'html' || looksLikeHtmlContent(body)) {
+    const headSlice = getHtmlHeadSlice(body);
+    const titleTagMatch = headSlice.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
+    if (titleTagMatch) {
+      const extracted = decodeBasicHtmlEntities(titleTagMatch[1])
+        .replace(/\s+/g, ' ')
+        .trim();
+      const cleaned = cleanAiSearchArchiveTitle(extracted);
+      if (cleaned && !isPlaceholderTitle(cleaned)) {
+        return cleaned.slice(0, 80).trim();
+      }
+    }
+    const hMatch = body
+      .slice(0, 131072)
+      .match(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]\s*>/i);
+    if (hMatch) {
+      const stripped = decodeBasicHtmlEntities(
+        hMatch[1].replace(/<[^>]+>/g, ' ')
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (
+        stripped &&
+        !isPlaceholderTitle(stripped) &&
+        /[\p{L}\p{N}]/u.test(stripped)
+      ) {
+        return stripped.slice(0, 80).trim();
+      }
+    }
+    const summary = extractHtmlSummaryText(body);
+    if (
+      summary &&
+      summary !== 'HTMLドキュメント' &&
+      !isPlaceholderTitle(summary) &&
+      /[\p{L}\p{N}]/u.test(summary)
+    ) {
+      return summary.slice(0, 60).trim();
+    }
+    return null;
+  }
+
+  if (extension === 'json') {
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (typeof parsed.title === 'string') {
+          const t = parsed.title.trim();
+          if (t && !isPlaceholderTitle(t)) {
+            return t.slice(0, 80).trim();
+          }
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  const fmMatch = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  let contentToScan = body;
+  if (fmMatch) {
+    const fmTitleMatch = fmMatch[1].match(/^title:\s*(.+)$/m);
+    if (fmTitleMatch) {
+      const fmTitle = fmTitleMatch[1]
+        .trim()
+        .replace(/^['"]|['"]$/g, '')
+        .trim();
+      if (fmTitle && !isPlaceholderTitle(fmTitle)) {
+        return fmTitle.slice(0, 80).trim();
+      }
+    }
+    contentToScan = fmMatch[2];
+  }
+
+  const txtHeaderMatch = contentToScan.match(
+    /^Title:\s*(.+)\r?\nStatus:\s*(.+)\r?\n---\r?\n([\s\S]*)$/
+  );
+  if (txtHeaderMatch) {
+    const headerTitle = txtHeaderMatch[1].trim();
+    if (headerTitle && !isPlaceholderTitle(headerTitle)) {
+      return headerTitle.slice(0, 80).trim();
+    }
+    contentToScan = txtHeaderMatch[3];
+  }
+
+  const lines = contentToScan.split(/\r?\n/);
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let firstH1: string | null = null;
+  let firstSubHeading: string | null = null;
+  let firstPlainLine: string | null = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, '');
+    const trimmed = line.trim();
+
+    if (fenceChar) {
+      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch) {
+      const marker = openMatch[1];
+      const info = openMatch[2];
+      const ch = marker[0] as '`' | '~';
+      if (!(ch === '`' && info.includes('`'))) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        continue;
+      }
+    }
+
+    if (!trimmed || /^[-=*_]{3,}$/.test(trimmed)) continue;
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const candidate = cleanAutoTitleCandidate(headingMatch[2], 80);
+      if (
+        candidate &&
+        !isPlaceholderTitle(candidate) &&
+        /[\p{L}\p{N}]/u.test(candidate)
+      ) {
+        if (level === 1 && !firstH1) {
+          firstH1 = candidate;
+          break;
+        }
+        if (level >= 2 && !firstSubHeading) {
+          firstSubHeading = candidate;
+        }
+      }
+      continue;
+    }
+
+    if (/^!\[[^\]]*\]\([^)]*\)$/.test(trimmed)) {
+      continue;
+    }
+
+    if (!firstPlainLine) {
+      const strippedLine = trimmed
+        .replace(/^>\s*/, '')
+        .replace(/^[-*+]\s+\[[ xX]\]\s*/, '')
+        .replace(/^[-*+]\s+/, '')
+        .replace(/^\d+[.)]\s+/, '');
+      const candidate = cleanAutoTitleCandidate(strippedLine, 60);
+      if (
+        candidate &&
+        !isPlaceholderTitle(candidate) &&
+        /[\p{L}\p{N}]/u.test(candidate)
+      ) {
+        firstPlainLine = candidate;
+      }
+    }
+  }
+
+  return firstH1 || firstSubHeading || firstPlainLine || null;
+}
+
+export function resolveUniqueNewFileName(
+  desiredTitle: string,
+  ext: SupportedExtension,
+  existingNamesLower: Set<string>
+): string {
+  const desired =
+    ext === 'html'
+      ? sanitizeHtmlFileName(desiredTitle)
+      : sanitizeFileName(desiredTitle, ext);
+  if (!existingNamesLower.has(desired.toLowerCase())) {
+    return desired;
+  }
+  const base = stripExtension(desired);
+  const extSuffix = desired.slice(base.length) || `.${ext}`;
+  let idx = 2;
+  while (existingNamesLower.has(`${base}_${idx}${extSuffix}`.toLowerCase())) {
+    idx += 1;
+  }
+  return `${base}_${idx}${extSuffix}`;
+}
+
 

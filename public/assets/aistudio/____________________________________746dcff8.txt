@@ -1,0 +1,35 @@
+画像を拝見しました。特に右上（遠くに浅間山のような裾野＋カーポートに佇む車）と右下（屋根付きガレージに収まった車＋遠くの雪を被った山並み）の2枚は、まさに「浅間山麓の一本道沿いにある理想の建築邸宅」そのものですね！昼間の光と青空、黒い火山砂利とグラス植栽のバランスも最高です。
+おっしゃる通り、2つの課題が見えました。
+1. 車の出現率が低い理由： wide-angle architectural exterior photography（広角建築写真）という言葉が強いと、AIは「建築雑誌の竣工写真（車を退かして撮る写真）」を優先して車を消そうとします。
+2. 車種のリアルさ（SUVやクラシックカーではない日常の洗練）： 浅間山麓の洗練された現代建築に実際に住んでいる人が乗っていそうな「MINI（ミニクーパー／クラブマン等）」や「レンジローバー／ディフェンダー系」。特にMINIはサイズ感もコンパクトで建築の邪魔をせず、大人のセンスの良さと生活のリアルさが一気に出ます！
+
+車の出現率を劇的に上げ、車種を「MINI（またはレンジローバー）」に絞った決定版
+
+車を消させないために、建築写真というワードを少し後ろに下げ、「駐車場の車と、その奥の邸宅」という主従関係に書き換えました。
+
+パターンA：洗練された大人のコンパクト「MINI」仕様
+
+text
+▼ コードを折りたたむmasterpiece, best quality, a dark grey Mini Cooper hatchback parked prominently in the open concrete driveway in front of a low-rise horizontal Tadao Ando style modern concrete single-story residence, architectural photography, set in a vast open highland plateau at the foot of a distant volcano in Japan, exposed raw grey concrete walls with circular formwork tie holes accented with warm dark walnut wood cladding and a solid walnut entrance door, minimalist black volcanic gravel landscaping with wild highland grasses, crisp bright afternoon natural sunlight under a vast blue sky with scattered clouds, shot on 28mm lens, f/8, sharp focus on the parked Mini Cooper, concrete and wood texture, 8k, photorealistic,
+コードは注意してご使用ください。
+
+パターンB：高原の王道「レンジローバー / ディフェンダー」仕様
+
+（※MINIの部分を以下に差し替えるだけです）
+text
+▼ コードを折りたたむa dark metallic grey Land Rover Defender parked prominently in the open concrete driveway
+コードは注意してご使用ください。
+
+出現率アップ＆違和感ゼロの3つの工夫
+
+• parked prominently in the open concrete driveway（手前の車寄せにハッキリと停まっている）： 建築の奥のカーポートに隠れず、手前のコンクリート舗装の上にしっかり姿を現すようにしました。
+• shot on 28mm lens（24mm→28mmへ微調整）： 24mmだと建物が遠く広くなりすぎて車が豆粒になる（または消える）ため、28mmにして車と建物の両方が一番バランスよく写る距離感にしています。
+• ネガティブプロンプト（共通）：
+text
+▼ コードを折りたたむno car, empty driveway, empty parking, night, twilight, sunset, supercar, sports car, vintage classic car, commercial museum, dense forest, neighboring houses, telephone poles, power lines, fantasy, heavy bokeh, blurry background, 3d render, cgi, illustration, anime, text, watermark, signature, lowres,
+コードは注意してご使用ください。
+浅間山の麓の空気感と安藤建築の融合、完全に一つの完成形が見えましたね。
+この「浅間山麓の私邸」シリーズ、次はどちらを試してみましょうか？
+MINI版・レンジローバー版での出現率テストこの邸宅の「室内から窓越しに浅間山と駐車場の愛車を眺める」インドア・ビューの生成
+また思い立ったタイミングで、いつでも声でお知らせください。
+🔊 読み上げ⏹ 停止💾 保存☁️ Drive保存

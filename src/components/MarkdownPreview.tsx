@@ -14,6 +14,7 @@ import {
   extractYouTubeLinksFromText,
   isVideoPath,
   looksLikeHtmlContent,
+  looksLikeMarkdownText,
   parseYouTubeLink,
   preprocessCjkEmphasis,
   sanitizeHtmlForPreview,
@@ -51,6 +52,140 @@ interface MarkdownPreviewProps {
   onToggleChecklistLine?: (lineIndex: number) => void;
   onExpandMedia?: (src: string, kind: 'image' | 'video', caption: string) => void;
 }
+
+interface PreviewCodeBlockFrameProps {
+  lang: string;
+  codeBoxClass: string;
+  borderClass: string;
+  mutedColor: string;
+  whiteboardMode: boolean;
+  isVertical: boolean;
+  dict: UiDictionary;
+  children: React.ReactNode;
+}
+
+const PreviewCodeBlockFrame: React.FC<PreviewCodeBlockFrameProps> = ({
+  lang,
+  codeBoxClass,
+  borderClass,
+  mutedColor,
+  whiteboardMode,
+  isVertical,
+  dict,
+  children,
+}) => {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const getPlainText = () => {
+    const raw = preRef.current?.textContent ?? '';
+    return raw.replace(/\r?\n$/, '');
+  };
+
+  const handleSelectAll = () => {
+    const pre = preRef.current;
+    if (!pre || typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+
+  const handleCopy = async () => {
+    const text = getPlainText();
+    if (!text) return;
+    const markDone = () => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    };
+    try {
+      await navigator.clipboard.writeText(text);
+      markDone();
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      markDone();
+    }
+  };
+
+  const isPromptBlock = ['prompt', 'text', 'plaintext'].includes(
+    lang.trim().toLowerCase()
+  );
+
+  const frameStyleClass = isPromptBlock
+    ? whiteboardMode
+      ? 'border-[#94A3B8] border-l-[3px] border-l-[#B45309] bg-[#F1F5F9] text-[#0F172A]'
+      : 'border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--bg-code))] text-[var(--text-primary)]'
+    : codeBoxClass;
+  const headerClass = isPromptBlock
+    ? whiteboardMode
+      ? 'border-[#CBD5E1] bg-[#E2E8F0]'
+      : 'border-[var(--border-main)] bg-[color-mix(in_srgb,var(--accent)_11%,var(--bg-surface))]'
+    : whiteboardMode
+    ? `${borderClass} bg-[#F1F5F9]`
+    : `${borderClass} bg-[var(--bg-surface)]`;
+  const labelToneClass = isPromptBlock
+    ? whiteboardMode
+      ? 'text-[#92400E]'
+      : 'text-[var(--accent)]'
+    : mutedColor;
+  const btnCls = whiteboardMode
+    ? 'border-[#CBD5E1] bg-white/60 text-[#475569] hover:border-[#64748B] hover:text-[#0F172A]'
+    : 'border-[var(--border-main)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]';
+
+  return (
+    <div className={`my-3 overflow-hidden border ${frameStyleClass}`}>
+      <div
+        className={`flex items-center justify-between gap-2 border-b ${headerClass} px-3 py-1 select-none`}
+      >
+        <span
+          className={`truncate font-mono-tabular text-[10px] font-semibold uppercase tracking-wider ${labelToneClass}`}
+        >
+          {lang ? lang.toUpperCase() : dict.codeBlockDefaultLabel}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={handleSelectAll}
+            title={dict.codeBlockSelectTitle}
+            className={`border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${btnCls}`}
+          >
+            {dict.codeBlockSelectBtn}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={`border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              copied
+                ? 'border-[var(--accent)] text-[var(--accent)]'
+                : btnCls
+            }`}
+          >
+            {copied ? dict.codeBlockCopiedBtn : dict.codeBlockCopyBtn}
+          </button>
+        </div>
+      </div>
+      <pre
+        ref={preRef}
+        className={`p-3.5 font-mono-tabular text-[0.88em] leading-relaxed ${
+          isVertical || isPromptBlock
+            ? 'whitespace-pre-wrap break-words'
+            : 'overflow-x-auto'
+        }`}
+      >
+        {children}
+      </pre>
+    </div>
+  );
+};
 
 interface MediaBlockProps {
   src: string;
@@ -668,8 +803,18 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     return parts.join('');
   }, []);
 
+  const isTxtAsMarkdown =
+    extension === 'txt' &&
+    !shouldRenderAsHtml &&
+    visualMarks.length === 0 &&
+    looksLikeMarkdownText(content);
+
   const { processedContent, suppressedOnly, emphasisSentinel } = useMemo(() => {
-    if (shouldRenderAsHtml || extension === 'json' || extension === 'txt') {
+    if (
+      shouldRenderAsHtml ||
+      extension === 'json' ||
+      (extension === 'txt' && !isTxtAsMarkdown)
+    ) {
       return {
         processedContent: content,
         suppressedOnly: false,
@@ -929,22 +1074,17 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         }
 
         return (
-          <div className={`my-3 overflow-hidden border ${codeBoxClass}`}>
-            {lang && (
-              <div className={`border-b ${borderClass} px-3 py-1 font-mono-tabular text-[11px] ${mutedColor}`}>
-                {lang}
-              </div>
-            )}
-            <pre
-              className={`p-3.5 font-mono-tabular text-[0.88em] leading-relaxed ${
-                isVertical
-                  ? 'whitespace-pre-wrap break-words'
-                  : 'overflow-x-auto'
-              }`}
-            >
-              {children}
-            </pre>
-          </div>
+          <PreviewCodeBlockFrame
+            lang={lang}
+            codeBoxClass={codeBoxClass}
+            borderClass={borderClass}
+            mutedColor={mutedColor}
+            whiteboardMode={whiteboardMode}
+            isVertical={isVertical}
+            dict={dict}
+          >
+            {children}
+          </PreviewCodeBlockFrame>
         );
       },
       code: ({ node, children, className: _className, ...rest }) => {
@@ -1302,7 +1442,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
     );
   }
 
-  if (extension === 'txt') {
+  if (extension === 'txt' && !isTxtAsMarkdown) {
     if (!content) {
       return (
         <pre

@@ -31,6 +31,10 @@ import {
 } from '../lib/markdownVisual';
 import { findMatchRanges } from '../lib/searchHighlight';
 import { isVideoPath } from '../lib/markdown';
+import {
+  hasGeminiCollapsibleMarker,
+  normalizeGeminiCollapsibleBlocks,
+} from '../lib/textTools';
 import { ScrollJumpButtons, useScrollEdgeState } from './ScrollJumpButtons';
 
 export interface MarkdownVisualSelectionInfo {
@@ -79,10 +83,16 @@ interface MarkdownVisualEditorProps {
   jumpToEndTitle?: string;
   mediaRemoveTitle?: string;
   checklistToggleTitle?: string;
+  codeBlockDefaultLabel?: string;
+  codeBlockSelectLabel?: string;
+  codeBlockSelectTitle?: string;
+  codeBlockCopyLabel?: string;
+  codeBlockCopiedLabel?: string;
   resolveMediaUrl: (
     categoryName: string,
     relativePath: string
   ) => Promise<string | null>;
+  onStatusNotify?: (msg: string) => void;
   onChangeBody: (nextBody: string) => void;
   onPasteMediaFiles: (files: File[]) => Promise<void>;
   onUndo: () => void;
@@ -116,6 +126,7 @@ function getBlockPlainTextLength(blockEl: HTMLElement): number {
       len += (node.nodeValue ?? '').length;
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       const el = node as HTMLElement;
+      if (el.dataset.mdCodeChrome === 'true') return;
       if (el.tagName === 'BR') {
         if (el.dataset.sentinel !== 'true') len += 1;
         return;
@@ -163,6 +174,7 @@ function resolveOffsetInsideBlock(
         count += (child.nodeValue ?? '').length;
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as HTMLElement;
+        if (el.dataset.mdCodeChrome === 'true') continue;
         if (el.tagName === 'BR') {
           if (el.dataset.sentinel !== 'true') count += 1;
           continue;
@@ -249,6 +261,7 @@ function findDomPointInBlock(
         cursor += val.length;
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as HTMLElement;
+        if (el.dataset.mdCodeChrome === 'true') continue;
         if (el.tagName === 'BR') {
           if (el.dataset.sentinel !== 'true') cursor += 1;
           continue;
@@ -354,6 +367,7 @@ function serializeCodeText(el: HTMLElement): string {
       out += node.nodeValue ?? '';
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       const child = node as HTMLElement;
+      if (child.dataset.mdCodeChrome === 'true') return;
       if (child.tagName === 'BR') {
         if (child.dataset.sentinel !== 'true') out += '\n';
         return;
@@ -613,7 +627,13 @@ export const MarkdownVisualEditor = forwardRef<
       jumpToEndTitle = '一番後ろへ移動',
       mediaRemoveTitle = '削除',
       checklistToggleTitle = '切り替え',
+      codeBlockDefaultLabel = 'PROMPT / CODE',
+      codeBlockSelectLabel = '選択',
+      codeBlockSelectTitle = '枠内のテキストをすべて選択',
+      codeBlockCopyLabel = 'コピー',
+      codeBlockCopiedLabel = 'コピー済',
       resolveMediaUrl,
+      onStatusNotify,
       onChangeBody,
       onPasteMediaFiles,
       onUndo,
@@ -676,6 +696,8 @@ export const MarkdownVisualEditor = forwardRef<
     latestTitleRef.current = documentTitle;
     const latestSuppressTitleRef = useRef(suppressDuplicateTitle);
     latestSuppressTitleRef.current = suppressDuplicateTitle;
+    const latestItemIdRef = useRef(itemId);
+    latestItemIdRef.current = itemId;
 
     const getSplitBlocks = useCallback((rawMd: string) => {
       return splitSuppressedTitlePrefix(
@@ -805,6 +827,10 @@ export const MarkdownVisualEditor = forwardRef<
     const syncDom = useCallback(
       (force = false) => {
         const el = editableRef.current;
+        const itemSwitched = prevItemIdRef.current !== itemId;
+        if (itemSwitched) {
+          composingRef.current = false;
+        }
         if (!el || composingRef.current) return;
 
         const { visibleBlocks: blocks } = splitSuppressedTitlePrefix(
@@ -856,7 +882,6 @@ export const MarkdownVisualEditor = forwardRef<
           activeScopeSel,
         });
 
-        const itemSwitched = prevItemIdRef.current !== itemId;
         if (!force && !itemSwitched && domSigRef.current === sig) {
           if (pendingSelectionRef.current) {
             const p = pendingSelectionRef.current;
@@ -983,6 +1008,40 @@ export const MarkdownVisualEditor = forwardRef<
             pre.dataset.mdType = 'code';
             if (block.lang) pre.dataset.mdLang = block.lang;
             if (wholeEmptyBlockScoped) pre.dataset.mdScopeSelected = 'true';
+
+            const chrome = document.createElement('div');
+            chrome.className = 'md-vis-code-chrome';
+            chrome.contentEditable = 'false';
+            chrome.dataset.mdCodeChrome = 'true';
+
+            const labelEl = document.createElement('span');
+            labelEl.className = 'md-vis-code-label';
+            labelEl.textContent = block.lang
+              ? block.lang.toUpperCase()
+              : codeBlockDefaultLabel;
+            chrome.appendChild(labelEl);
+
+            const actionsEl = document.createElement('div');
+            actionsEl.className = 'md-vis-code-actions';
+
+            const selectBtn = document.createElement('button');
+            selectBtn.type = 'button';
+            selectBtn.className = 'md-vis-code-btn';
+            selectBtn.dataset.mdSelectCode = String(idx);
+            selectBtn.title = codeBlockSelectTitle;
+            selectBtn.textContent = codeBlockSelectLabel;
+            actionsEl.appendChild(selectBtn);
+
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'md-vis-code-btn';
+            copyBtn.dataset.mdCopyCode = String(idx);
+            copyBtn.textContent = codeBlockCopyLabel;
+            actionsEl.appendChild(copyBtn);
+
+            chrome.appendChild(actionsEl);
+            pre.appendChild(chrome);
+
             if (!block.content) {
               const br = document.createElement('br');
               br.dataset.sentinel = 'true';
@@ -1870,6 +1929,7 @@ export const MarkdownVisualEditor = forwardRef<
     }, [showInactiveSelectionHighlight, editorFocused]);
 
     const commitFromDom = () => {
+      if (prevItemIdRef.current !== latestItemIdRef.current) return;
       const el = editableRef.current;
       if (!el) return;
 
@@ -2616,11 +2676,14 @@ export const MarkdownVisualEditor = forwardRef<
       }
 
       e.preventDefault();
-      const pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(
+      let pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(
         /\r\n?/g,
         '\n'
       );
       if (!pasted) return;
+      if (hasGeminiCollapsibleMarker(pasted)) {
+        pasted = normalizeGeminiCollapsibleBlocks(pasted);
+      }
 
       const el = editableRef.current;
       let blocks = el
@@ -2826,6 +2889,89 @@ export const MarkdownVisualEditor = forwardRef<
       const target = e.target as HTMLElement | null;
       if (!target) return;
 
+      const selectCodeBtn = target.closest<HTMLElement>('[data-md-select-code]');
+      if (selectCodeBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const codeIdx = Number(selectCodeBtn.dataset.mdSelectCode);
+        const el = editableRef.current;
+        if (!Number.isNaN(codeIdx) && el) {
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
+          const targetBlock = blocks[codeIdx];
+          if (targetBlock && targetBlock.type === 'code') {
+            const nextSel: BlockSelection = {
+              start: { blockIdx: codeIdx, offset: 0 },
+              end: { blockIdx: codeIdx, offset: targetBlock.content.length },
+            };
+            el.focus({ preventScroll: true });
+            setBlockSelection(el, nextSel, false, isVertical);
+            lastSelectionRef.current = nextSel;
+            setInactiveSel(nextSel);
+            emitSelectionInfo(nextSel, blocks);
+          }
+        }
+        return;
+      }
+
+      const copyCodeBtn = target.closest<HTMLElement>('[data-md-copy-code]');
+      if (copyCodeBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const codeIdx = Number(copyCodeBtn.dataset.mdCopyCode);
+        if (!Number.isNaN(codeIdx)) {
+          const { visibleBlocks: blocks } = getSplitBlocks(
+            latestValueRef.current
+          );
+          const targetBlock = blocks[codeIdx];
+          if (targetBlock && targetBlock.type === 'code') {
+            const textToCopy = targetBlock.content;
+            const markCopied = () => {
+              copyCodeBtn.textContent = codeBlockCopiedLabel;
+              copyCodeBtn.dataset.copied = 'true';
+              onStatusNotify?.('COPIED CODE / PROMPT');
+              window.setTimeout(() => {
+                if (copyCodeBtn.isConnected) {
+                  copyCodeBtn.textContent = codeBlockCopyLabel;
+                  delete copyCodeBtn.dataset.copied;
+                }
+              }, 1600);
+            };
+            if (navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(textToCopy).then(markCopied).catch(() => {
+                const ta = document.createElement('textarea');
+                ta.value = textToCopy;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                markCopied();
+              });
+            } else {
+              const ta = document.createElement('textarea');
+              ta.value = textToCopy;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              markCopied();
+            }
+          }
+        }
+        return;
+      }
+
+      if (target.closest('[data-md-code-chrome="true"]')) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
       const removeBtn = target.closest<HTMLElement>('[data-md-remove-media]');
       if (removeBtn) {
         e.preventDefault();
@@ -3003,7 +3149,9 @@ export const MarkdownVisualEditor = forwardRef<
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
-            commitFromDom();
+            if (prevItemIdRef.current === latestItemIdRef.current) {
+              commitFromDom();
+            }
           }}
           onKeyDown={handleKeyDown}
           onCopy={handleCopy}

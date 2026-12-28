@@ -122,6 +122,13 @@ export async function loadWorkspaceSnapshot(
   const categoryOrderMap = parseJsonRecord<string[]>(
     kvGet(STORAGE_KEYS.CATEGORY_ORDER)
   );
+  if (activeBackend.readCategoryOrder) {
+    const folderOrder = await activeBackend.readCategoryOrder();
+    if (folderOrder !== null) {
+      categoryOrderMap[`${activeBackend.rootName}::categories`] = folderOrder;
+      kvSet(STORAGE_KEYS.CATEGORY_ORDER, JSON.stringify(categoryOrderMap));
+    }
+  }
   const sortedCats = sortCategoriesBySavedOrder(
     cats,
     activeBackend.rootName,

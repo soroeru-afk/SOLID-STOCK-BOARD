@@ -3,7 +3,7 @@ import {
   extractAiSearchArchiveReadableText,
   isAiSearchArchiveHtml,
 } from './aiSearchArchive';
-import { looksLikeHtmlContent } from './markdown';
+import { looksLikeHtmlContent, looksLikeMarkdownText } from './markdown';
 
 export const LOCAL_EDGE_TTS_BASE_URL = 'http://127.0.0.1:5055';
 
@@ -359,7 +359,7 @@ export function buildReadableTextFromItem(
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
-  if (extension === 'md') {
+  if (extension === 'md' || (extension === 'txt' && looksLikeMarkdownText(body))) {
     return body
       .replace(/```[\s\S]*?```/g, (block) =>
         block.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '')

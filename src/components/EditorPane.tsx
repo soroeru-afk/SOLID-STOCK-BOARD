@@ -101,10 +101,13 @@ import {
 } from '../lib/marks';
 import {
   extractMediaReferences,
+  isHtmlDocumentForGuard,
   isImagePath,
+  isMarkdownFormattedForChatGuard,
   isSupportedTextFile,
   isVideoPath,
   looksLikeHtmlContent,
+  looksLikeMarkdownText,
   stripExtension,
 } from '../lib/markdown';
 import {
@@ -122,6 +125,7 @@ import {
 import {
   cleanAllText,
   cleanWhitespaceAndBreaks,
+  convertTextToMarkdown,
   formatChatLog,
   stripHtmlTags,
   stripMarkdownSyntax,
@@ -339,7 +343,9 @@ export interface FindNextResult {
 export interface EditorPaneHandle {
   insertDivider: (divider: string) => void;
   transformText: (mode: 'case' | 'width' | 'kana') => void;
-  cleanText: (mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') => void;
+  cleanText: (
+    mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat' | 'to_md'
+  ) => void;
   findNext: (query: string, scope?: FindReplaceScope) => FindNextResult;
   resetFindCursor: () => void;
   replaceOne: (
@@ -355,6 +361,7 @@ export interface EditorPaneHandle {
   undo: () => void;
   redo: () => void;
   stopSpeech: () => void;
+  focusBody: () => void;
 }
 
 interface EditorPaneProps {
@@ -402,6 +409,7 @@ interface EditorPaneProps {
   onHistoryChange: (canUndo: boolean, canRedo: boolean) => void;
   onStatusNotify: (msg: string) => void;
   onEditorSelectionChange?: (hasSelection: boolean) => void;
+  lastRenamedIdPair?: { from: string; to: string } | null;
 }
 
 const STATUS_OPTIONS: ItemStatus[] = ['未着手', '作業中', '完了'];
@@ -444,6 +452,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       onHistoryChange,
       onStatusNotify,
       onEditorSelectionChange,
+      lastRenamedIdPair = null,
     },
     ref
   ) => {
@@ -534,6 +543,18 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         item.extension === 'md' &&
         !looksLikeHtmlContent(item.body) &&
         mdEditMode === 'visual'
+    );
+    const isHtmlProtected = useMemo(
+      () =>
+        Boolean(item && isHtmlDocumentForGuard(item.body, item.extension)),
+      [item]
+    );
+    const isChatDisabledByMarkdown = useMemo(
+      () =>
+        Boolean(
+          item && isMarkdownFormattedForChatGuard(item.body, item.extension)
+        ),
+      [item]
     );
     const activeEditorHasSelection = Boolean(
       item &&
@@ -647,15 +668,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       }
       const prevItemId = historyRef.current.itemId;
       if (prevItemId !== item.id) {
-        const sameCategory =
-          Boolean(prevItemId) &&
-          prevItemId!.startsWith(`${item.categoryName}/`);
-        const topEntry = historyRef.current.stack[historyRef.current.index];
-        const sameBodyWithHistory =
-          sameCategory &&
-          historyRef.current.stack.length > 1 &&
-          topEntry?.body === item.body;
-        if (sameBodyWithHistory) {
+        const isRenamedSameNote = Boolean(
+          lastRenamedIdPair &&
+            prevItemId === lastRenamedIdPair.from &&
+            item.id === lastRenamedIdPair.to
+        );
+        if (isRenamedSameNote) {
           historyRef.current.itemId = item.id;
         } else {
           historyRef.current = {
@@ -681,7 +699,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           onHistoryChange(false, false);
         }
       }
-    }, [item?.id, item?.categoryName, item?.body, onHistoryChange]);
+    }, [item?.id, item?.categoryName, item?.body, onHistoryChange, lastRenamedIdPair]);
 
     const pushHistoryAndApply = (
       nextBody: string,
@@ -1256,7 +1274,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         onStatusNotify(`TRANSFORM: ${mode.toUpperCase()}`);
       },
 
-      cleanText(mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat') {
+      cleanText(
+        mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat' | 'to_md'
+      ) {
         runCleanText(mode);
       },
 
@@ -1651,6 +1671,14 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       stopSpeech() {
         stopAllSpeech();
       },
+
+      focusBody() {
+        if (isMdVisualMode && mdEditorRef.current) {
+          mdEditorRef.current.focus();
+        } else if (bodyEditorRef.current) {
+          bodyEditorRef.current.focus();
+        }
+      },
     }));
 
     const hasFileTransfer = (e: React.DragEvent): boolean =>
@@ -1810,6 +1838,15 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
             looksLikeHtmlContent(item.body)))
     );
 
+    const isTxtAsMarkdown = Boolean(
+      item &&
+        item.extension === 'txt' &&
+        !isHtmlPreviewForItem &&
+        !isAiArchive &&
+        visualMarks.length === 0 &&
+        looksLikeMarkdownText(item.body)
+    );
+
     const suppressMdDuplicateTitle = Boolean(
       item &&
         (viewMode === 'preview' || (viewMode === 'split' && isMdVisualMode)) &&
@@ -1818,7 +1855,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     );
 
     const markdownHeadings = useMemo(() => {
-      if (!item || item.extension !== 'md' || isHtmlPreviewForItem || isAiArchive) {
+      if (
+        !item ||
+        (item.extension !== 'md' && !isTxtAsMarkdown) ||
+        isHtmlPreviewForItem ||
+        isAiArchive
+      ) {
         return [];
       }
       return extractMarkdownHeadings(item.body, {
@@ -1827,6 +1869,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       });
     }, [
       item,
+      isTxtAsMarkdown,
       isHtmlPreviewForItem,
       isAiArchive,
       suppressMdDuplicateTitle,
@@ -1835,7 +1878,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     const hasTocItems = Boolean(
       (archiveDoc && archiveDoc.turns.length > 0) ||
         (!isHtmlPreviewForItem &&
-          item?.extension === 'md' &&
+          (item?.extension === 'md' || isTxtAsMarkdown) &&
           markdownHeadings.length > 0)
     );
 
@@ -2389,9 +2432,48 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     };
 
     const runCleanText = (
-      mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat'
+      mode: 'html' | 'md' | 'whitespace' | 'all' | 'chat' | 'to_md'
     ) => {
+      if (mode === 'to_md') {
+        if (isHtmlProtected) {
+          onStatusNotify(dict.cleanHtmlProtectedNotice);
+          return;
+        }
+        if (!tocOpen) {
+          tocManualOverrideRef.current = {
+            itemId: item.id,
+            overridden: false,
+          };
+        }
+        if (!isMdVisualMode) {
+          const el = bodyEditorRef.current;
+          const sel = el?.getSelection();
+          if (el && sel && sel.start !== sel.end) {
+            const { start, end } = sel;
+            const selected = item.body.slice(start, end);
+            const converted = convertTextToMarkdown(selected);
+            const next =
+              item.body.slice(0, start) + converted + item.body.slice(end);
+            el.setSelection(start, start + converted.length, true);
+            pushHistoryAndApply(next);
+            onStatusNotify('MD CONVERTED (SELECTION)');
+            return;
+          }
+        }
+        pushHistoryAndApply(convertTextToMarkdown(item.body));
+        onStatusNotify('MD CONVERTED');
+        return;
+      }
+
       if (mode === 'chat') {
+        if (isHtmlProtected) {
+          onStatusNotify(dict.cleanHtmlProtectedNotice);
+          return;
+        }
+        if (isMarkdownFormattedForChatGuard(item.body, item.extension)) {
+          onStatusNotify(dict.cleanChatBlockedNotice);
+          return;
+        }
         if (isMdVisualMode && mdEditorRef.current?.hasTextSelection()) {
           mdEditorRef.current.transformSelection(formatChatLog);
           onStatusNotify('CHAT FORMATTED (SELECTION)');
@@ -3272,14 +3354,36 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
               <button
                 type="button"
-                disabled={!item.body}
+                disabled={!item.body || isChatDisabledByMarkdown || isHtmlProtected}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => runCleanText('chat')}
-                title={dict.cleanChatTitle}
+                title={
+                  isHtmlProtected
+                    ? dict.cleanHtmlProtectedTitle
+                    : isChatDisabledByMarkdown
+                    ? dict.cleanChatBlockedTitle
+                    : dict.cleanChatTitle
+                }
                 className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap disabled:opacity-35"
               >
                 <MessageSquare className="h-3 w-3 text-[var(--accent)]" />
                 <span>{dict.cleanChatShort}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!item.body || isHtmlProtected}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runCleanText('to_md')}
+                title={
+                  isHtmlProtected
+                    ? dict.cleanHtmlProtectedTitle
+                    : dict.cleanToMdTitle
+                }
+                className="flex items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap disabled:opacity-35"
+              >
+                <ListTree className="h-3 w-3 text-[var(--accent)]" />
+                <span>{dict.cleanToMdShort}</span>
               </button>
 
               <input
@@ -3533,7 +3637,13 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                         jumpToEndTitle={dict.jumpToEndTitle}
                         mediaRemoveTitle={dict.mdMediaRemoveTitle}
                         checklistToggleTitle={dict.mdChecklistToggleTitle}
+                        codeBlockDefaultLabel={dict.codeBlockDefaultLabel}
+                        codeBlockSelectLabel={dict.codeBlockSelectBtn}
+                        codeBlockSelectTitle={dict.codeBlockSelectTitle}
+                        codeBlockCopyLabel={dict.codeBlockCopyBtn}
+                        codeBlockCopiedLabel={dict.codeBlockCopiedBtn}
                         resolveMediaUrl={resolveMediaUrl}
+                        onStatusNotify={onStatusNotify}
                         onChangeBody={(nextBody) => pushHistoryAndApply(nextBody)}
                         onPasteMediaFiles={processMediaFiles}
                         onUndo={performUndo}
@@ -3688,7 +3798,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           mode={
                             archiveDoc
                               ? 'archive'
-                              : item.extension === 'md' && !isHtmlPreview
+                              : (item.extension === 'md' || isTxtAsMarkdown) &&
+                                !isHtmlPreview
                               ? 'markdown'
                               : 'empty'
                           }
@@ -3891,7 +4002,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           mode={
                             archiveDoc
                               ? 'archive'
-                              : item.extension === 'md' && !isHtmlPreview
+                              : (item.extension === 'md' || isTxtAsMarkdown) &&
+                                !isHtmlPreview
                               ? 'markdown'
                               : 'empty'
                           }
