@@ -112,9 +112,11 @@ import {
 } from '../lib/markdown';
 import {
   AiSearchArchiveTurn,
+  deleteArchiveTurnsByIndices,
   extractMarkdownHeadings,
   isAiSearchArchiveHtml,
   MarkdownHeadingItem,
+  moveArchiveTurnByIndex,
   parseAiSearchArchive,
   stripStandaloneArchiveTimestamps,
 } from '../lib/aiSearchArchive';
@@ -1972,6 +1974,47 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       [collapsedTurns, scrollToElementInPreview]
     );
 
+    const handleDeleteArchiveTurns = (sourceIndices: number[]) => {
+      if (!item || !archiveDoc) return;
+      const nextHtml = deleteArchiveTurnsByIndices(item.body, sourceIndices);
+      if (!nextHtml) {
+        onStatusNotify(dict.tocMinOneTurnNotice);
+        return;
+      }
+      pushHistoryAndApply(nextHtml);
+      setCollapsedTurns({});
+      const nextParsed = parseAiSearchArchive(nextHtml);
+      setActiveTocId((prev) => {
+        if (!nextParsed || nextParsed.turns.length === 0) return null;
+        if (prev && nextParsed.turns.some((t) => t.id === prev)) return prev;
+        return nextParsed.turns[0].id;
+      });
+      const deletedCount = new Set(sourceIndices).size;
+      onStatusNotify(
+        settings.lang === 'en'
+          ? `DELETED ${deletedCount} TURN(S) — UNDO AVAILABLE`
+          : `${deletedCount}件のターンを削除しました（「戻る」で元に戻せます）`
+      );
+    };
+
+    const handleMoveArchiveTurn = (fromIndex: number, toIndex: number) => {
+      if (!item || !archiveDoc) return;
+      const nextHtml = moveArchiveTurnByIndex(item.body, fromIndex, toIndex);
+      if (!nextHtml) return;
+      pushHistoryAndApply(nextHtml);
+      setCollapsedTurns({});
+      const nextParsed = parseAiSearchArchive(nextHtml);
+      const movedTurn = nextParsed?.turns[toIndex];
+      if (movedTurn) {
+        setActiveTocId(movedTurn.id);
+      }
+      onStatusNotify(
+        settings.lang === 'en'
+          ? `MOVED TURN #${fromIndex + 1} -> #${toIndex + 1}`
+          : `ターン #${fromIndex + 1} を #${toIndex + 1} へ移動しました（「戻る」で元に戻せます）`
+      );
+    };
+
     const handleSelectMarkdownHeading = useCallback(
       (heading: MarkdownHeadingItem) => {
         setActiveTocId(heading.id);
@@ -3807,6 +3850,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           width={effectiveTocWidth}
                           fontSize={settings.tocFontSize ?? 13}
                           turns={visibleArchiveTurns}
+                          totalArchiveTurns={archiveDoc?.turns.length}
+                          isArchiveFiltered={Boolean(threadFilter.trim())}
                           headings={markdownHeadings}
                           activeId={activeTocId}
                           speechState={speechState}
@@ -3829,6 +3874,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           onSelectHeading={handleSelectMarkdownHeading}
                           onPlayFromTurn={handlePlayFromArchiveTurn}
                           onPlayFromHeading={handlePlayFromMarkdownHeading}
+                          onDeleteArchiveTurns={handleDeleteArchiveTurns}
+                          onMoveArchiveTurn={handleMoveArchiveTurn}
                           onClose={handleCloseToc}
                         />
                         <div
@@ -4011,6 +4058,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           width={effectiveTocWidth}
                           fontSize={settings.tocFontSize ?? 13}
                           turns={visibleArchiveTurns}
+                          totalArchiveTurns={archiveDoc?.turns.length}
+                          isArchiveFiltered={Boolean(threadFilter.trim())}
                           headings={markdownHeadings}
                           activeId={activeTocId}
                           speechState={speechState}
@@ -4033,6 +4082,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
                           onSelectHeading={handleSelectMarkdownHeading}
                           onPlayFromTurn={handlePlayFromArchiveTurn}
                           onPlayFromHeading={handlePlayFromMarkdownHeading}
+                          onDeleteArchiveTurns={handleDeleteArchiveTurns}
+                          onMoveArchiveTurn={handleMoveArchiveTurn}
                           onClose={handleCloseToc}
                         />
                       </>

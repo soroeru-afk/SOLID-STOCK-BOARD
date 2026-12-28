@@ -1,5 +1,18 @@
-import React from 'react';
-import { ListTree, Minus, Pause, Play, Plus, Volume2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ListTree,
+  Minus,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
 import {
   AiSearchArchiveTurn,
   MarkdownHeadingItem,
@@ -12,6 +25,8 @@ interface PreviewTocPanelProps {
   width: number;
   fontSize: number;
   turns?: AiSearchArchiveTurn[];
+  totalArchiveTurns?: number;
+  isArchiveFiltered?: boolean;
   headings?: MarkdownHeadingItem[];
   activeId: string | null;
   speechState?: 'idle' | 'playing' | 'paused';
@@ -26,6 +41,8 @@ interface PreviewTocPanelProps {
   onSelectHeading: (heading: MarkdownHeadingItem) => void;
   onPlayFromTurn?: (turnId: string) => void;
   onPlayFromHeading?: (heading: MarkdownHeadingItem) => void;
+  onDeleteArchiveTurns?: (sourceIndices: number[]) => void;
+  onMoveArchiveTurn?: (fromIndex: number, toIndex: number) => void;
   onClose: () => void;
 }
 
@@ -41,6 +58,8 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
   width,
   fontSize,
   turns = [],
+  totalArchiveTurns,
+  isArchiveFiltered = false,
   headings = [],
   activeId,
   speechState = 'idle',
@@ -55,10 +74,91 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
   onSelectHeading,
   onPlayFromTurn,
   onPlayFromHeading,
+  onDeleteArchiveTurns,
+  onMoveArchiveTurn,
   onClose,
 }) => {
+  const [editMode, setEditMode] = useState(false);
+  const [checkedIndices, setCheckedIndices] = useState<number[]>([]);
+  const [lastCheckedPos, setLastCheckedPos] = useState<number | null>(null);
+
+  const canArchiveEdit = Boolean(
+    mode === 'archive' && onDeleteArchiveTurns && onMoveArchiveTurn
+  );
+
+  useEffect(() => {
+    if (!canArchiveEdit) {
+      setEditMode(false);
+      setCheckedIndices([]);
+      setLastCheckedPos(null);
+    }
+  }, [canArchiveEdit]);
+
+  useEffect(() => {
+    const validSet = new Set(turns.map((t) => t.sourceIndex));
+    setCheckedIndices((prev) => {
+      const next = prev.filter((idx) => validSet.has(idx));
+      return next.length === prev.length ? prev : next;
+    });
+    setLastCheckedPos(null);
+  }, [turns]);
+
   const count =
     mode === 'archive' ? turns.length : mode === 'markdown' ? headings.length : 0;
+  const totalTurnsCount = totalArchiveTurns ?? turns.length;
+  const checkedSet = new Set(checkedIndices);
+  const allVisibleChecked =
+    turns.length > 0 && turns.every((t) => checkedSet.has(t.sourceIndex));
+  const canDeleteChecked =
+    checkedIndices.length > 0 && totalTurnsCount - checkedIndices.length >= 1;
+
+  const singleCheckedTurn =
+    checkedIndices.length === 1
+      ? turns.find((t) => t.sourceIndex === checkedIndices[0]) ?? null
+      : null;
+  const activeTurn = activeId
+    ? turns.find((t) => t.id === activeId) ?? null
+    : null;
+  const cutAfterTarget = singleCheckedTurn ?? activeTurn;
+  const canCutAfter = Boolean(
+    !isArchiveFiltered &&
+      cutAfterTarget &&
+      cutAfterTarget.sourceIndex > 0 &&
+      totalTurnsCount > 1
+  );
+
+  const handleToggleCheck = (
+    visiblePos: number,
+    sourceIndex: number,
+    shiftKey: boolean
+  ) => {
+    if (shiftKey && lastCheckedPos !== null && lastCheckedPos !== visiblePos) {
+      const start = Math.min(lastCheckedPos, visiblePos);
+      const end = Math.max(lastCheckedPos, visiblePos);
+      const rangeIndices = turns
+        .slice(start, end + 1)
+        .map((t) => t.sourceIndex);
+      setCheckedIndices((prev) => Array.from(new Set([...prev, ...rangeIndices])));
+      setLastCheckedPos(visiblePos);
+      return;
+    }
+    setCheckedIndices((prev) =>
+      prev.includes(sourceIndex)
+        ? prev.filter((i) => i !== sourceIndex)
+        : [...prev, sourceIndex]
+    );
+    setLastCheckedPos(visiblePos);
+  };
+
+  const handleToggleCheckAll = () => {
+    if (allVisibleChecked) {
+      setCheckedIndices([]);
+    } else {
+      setCheckedIndices(turns.map((t) => t.sourceIndex));
+    }
+    setLastCheckedPos(null);
+  };
+
   const clampedFontSize = Math.min(
     MAX_TOC_FONT_SIZE,
     Math.max(MIN_TOC_FONT_SIZE, fontSize || 13)
@@ -245,6 +345,129 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
         </div>
       </div>
 
+      {/* Archive Outline Edit Controls Bar */}
+      {canArchiveEdit && (
+        <div
+          className={`shrink-0 border-b px-2.5 py-1.5 space-y-1.5 ${
+            whiteboardMode
+              ? 'border-[#CBD5E1] bg-[#F8FAFC]'
+              : 'border-[var(--border-main)] bg-[var(--bg-panel)]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              disabled={turns.length === 0}
+              onClick={() => {
+                setEditMode((v) => !v);
+                setCheckedIndices([]);
+                setLastCheckedPos(null);
+              }}
+              title={dict.tocEditTitle}
+              aria-pressed={editMode}
+              className={`flex h-6 items-center gap-1 border px-2 font-mono-tabular text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+                editMode
+                  ? 'border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
+                  : whiteboardMode
+                  ? 'border-[#CBD5E1] bg-white text-[#334155] hover:border-[#94A3B8] hover:text-[#0F172A]'
+                  : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Pencil className="h-3 w-3 shrink-0" />
+              <span>{editMode ? dict.tocEditDoneBtn : dict.tocEditBtn}</span>
+            </button>
+
+            {editMode && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={turns.length === 0}
+                  onClick={handleToggleCheckAll}
+                  className={`h-6 border px-2 text-[10px] font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    whiteboardMode
+                      ? 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F1F5F9]'
+                      : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {allVisibleChecked ? dict.tocDeselectAll : dict.tocSelectAll}
+                </button>
+                <span
+                  className={`font-mono-tabular text-[10px] whitespace-nowrap ${
+                    whiteboardMode ? 'text-[#64748B]' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {checkedIndices.length}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {editMode && (
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={!canDeleteChecked}
+                title={
+                  checkedIndices.length >= totalTurnsCount && totalTurnsCount > 0
+                    ? dict.tocMinOneTurnNotice
+                    : dict.tocDeleteSelectedTitle
+                }
+                onClick={() => {
+                  if (!canDeleteChecked) return;
+                  onDeleteArchiveTurns?.(checkedIndices);
+                  setCheckedIndices([]);
+                  setLastCheckedPos(null);
+                }}
+                className={`flex h-6 items-center justify-center gap-1 border px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
+                  canDeleteChecked
+                    ? 'border-[#DC2626] bg-[#DC2626] text-white hover:bg-[#EF4444]'
+                    : whiteboardMode
+                    ? 'border-[#CBD5E1] bg-white text-[#64748B]'
+                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                }`}
+              >
+                <Trash2 className="h-3 w-3 shrink-0" />
+                <span className="truncate">
+                  {dict.tocDeleteSelected}
+                  {checkedIndices.length > 0 ? ` (${checkedIndices.length})` : ''}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!canCutAfter}
+                title={dict.tocDeleteAfterTitle}
+                onClick={() => {
+                  if (!canCutAfter || !cutAfterTarget) return;
+                  const toCut: number[] = [];
+                  for (let i = cutAfterTarget.sourceIndex; i < totalTurnsCount; i++) {
+                    toCut.push(i);
+                  }
+                  onDeleteArchiveTurns?.(toCut);
+                  setCheckedIndices([]);
+                  setLastCheckedPos(null);
+                }}
+                className={`flex h-6 items-center justify-center gap-1 border px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-35 ${
+                  canCutAfter
+                    ? whiteboardMode
+                      ? 'border-[#DC2626] bg-white text-[#DC2626] hover:bg-[#FEF2F2]'
+                      : 'border-[#DC2626]/70 bg-[var(--bg-surface)] text-[#EF4444] hover:bg-[#DC2626] hover:text-white'
+                    : whiteboardMode
+                    ? 'border-[#CBD5E1] bg-white text-[#64748B]'
+                    : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                }`}
+              >
+                <span className="truncate">
+                  {cutAfterTarget && canCutAfter
+                    ? `#${cutAfterTarget.turnNumber}${dict.tocDeleteAfter}`
+                    : dict.tocDeleteAfter}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Independent Scrollable List */}
       <div className="flex-1 min-h-0 overflow-y-auto p-1.5">
         {mode === 'archive' ? (
@@ -259,8 +482,9 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
             </p>
           ) : (
             <ul className="space-y-1">
-              {turns.map((turn) => {
+              {turns.map((turn, visibleIdx) => {
                 const isActive = activeId === turn.id;
+                const isChecked = checkedSet.has(turn.sourceIndex);
                 const snippet = (turn.userText || turn.aiText || '')
                   .replace(/\s+/g, ' ')
                   .trim();
@@ -271,18 +495,47 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
                   : `${dict.archiveTurnPrefix} ${turn.turnNumber}`;
 
                 return (
-                  <li key={turn.id}>
+                  <li key={`${turn.id}-${turn.sourceIndex}`}>
                     <div
                       className={`group flex w-full items-stretch border transition-colors ${
                         isActive
                           ? whiteboardMode
                             ? 'border-[#CBD5E1] border-l-2 border-l-[var(--accent)] bg-white text-[#0F172A]'
                             : 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                          : isChecked && editMode
+                          ? whiteboardMode
+                            ? 'border-[#CBD5E1] bg-white text-[#0F172A]'
+                            : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
                           : whiteboardMode
                           ? 'border-transparent text-[#334155] hover:border-[#E2E8F0] hover:bg-white hover:text-[#0F172A]'
                           : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
+                      {editMode && (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isChecked}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleCheck(visibleIdx, turn.sourceIndex, e.shiftKey);
+                          }}
+                          className="flex shrink-0 items-center justify-center pl-1.5 pr-0.5"
+                        >
+                          <span
+                            className={`flex h-3.5 w-3.5 items-center justify-center border transition-colors ${
+                              isChecked
+                                ? 'border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
+                                : whiteboardMode
+                                ? 'border-[#94A3B8] bg-white'
+                                : 'border-[var(--border-strong)] bg-[var(--bg-input)]'
+                            }`}
+                          >
+                            {isChecked && <Check className="h-2.5 w-2.5" />}
+                          </span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => onSelectTurn(turn.id)}
@@ -302,51 +555,130 @@ export const PreviewTocPanel: React.FC<PreviewTocPanelProps> = ({
                           {displayText}
                         </span>
                       </button>
-                      {showReadButtons && onPlayFromTurn && (() => {
-                        const isPlayingThis =
-                          speechTocId === turn.id && speechState === 'playing';
-                        const isPausedThis =
-                          speechTocId === turn.id && speechState === 'paused';
-                        const btnTitle = isPlayingThis
-                          ? dict.speechPauseTitle
-                          : isPausedThis
-                          ? dict.speechResumeTitle
-                          : dict.tocPlayFromHereTitle;
-                        return (
+
+                      {editMode && canArchiveEdit ? (
+                        <div
+                          className={`flex shrink-0 items-stretch border-l ${
+                            whiteboardMode
+                              ? 'border-[#E2E8F0]'
+                              : 'border-[var(--border-subtle)]'
+                          }`}
+                        >
                           <button
                             type="button"
+                            disabled={visibleIdx === 0}
                             onClick={(e) => {
                               e.stopPropagation();
-                              onPlayFromTurn(turn.id);
+                              if (visibleIdx > 0) {
+                                onMoveArchiveTurn?.(
+                                  turn.sourceIndex,
+                                  turns[visibleIdx - 1].sourceIndex
+                                );
+                              }
                             }}
-                            title={btnTitle}
-                            aria-label={btnTitle}
-                            className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
+                            title={dict.tocMoveUpTitle}
+                            aria-label={dict.tocMoveUpTitle}
+                            className={`flex w-5 items-center justify-center transition-colors disabled:opacity-25 ${
                               whiteboardMode
-                                ? 'border-[#E2E8F0]'
-                                : 'border-[var(--border-subtle)]'
-                            } ${
-                              isPlayingThis
-                                ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                                : isPausedThis
-                                ? whiteboardMode
-                                  ? 'bg-[#F1F5F9] text-[var(--accent)] hover:bg-[#E2E8F0]'
-                                  : 'bg-[var(--bg-surface)] text-[var(--accent)] hover:bg-[var(--bg-hover)]'
-                                : whiteboardMode
-                                ? 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[var(--accent)]'
-                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]'
+                                ? 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
                             }`}
                           >
-                            {isPlayingThis ? (
-                              <Pause className="h-3.5 w-3.5 shrink-0" />
-                            ) : isPausedThis ? (
-                              <Play className="h-3.5 w-3.5 shrink-0" />
-                            ) : (
-                              <Volume2 className="h-3.5 w-3.5 shrink-0" />
-                            )}
+                            <ChevronUp className="h-3 w-3" />
                           </button>
-                        );
-                      })()}
+                          <button
+                            type="button"
+                            disabled={visibleIdx >= turns.length - 1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (visibleIdx < turns.length - 1) {
+                                onMoveArchiveTurn?.(
+                                  turn.sourceIndex,
+                                  turns[visibleIdx + 1].sourceIndex
+                                );
+                              }
+                            }}
+                            title={dict.tocMoveDownTitle}
+                            aria-label={dict.tocMoveDownTitle}
+                            className={`flex w-5 items-center justify-center border-l transition-colors disabled:opacity-25 ${
+                              whiteboardMode
+                                ? 'border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
+                                : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <ChevronDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={totalTurnsCount <= 1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (totalTurnsCount > 1) {
+                                onDeleteArchiveTurns?.([turn.sourceIndex]);
+                              }
+                            }}
+                            title={
+                              totalTurnsCount <= 1
+                                ? dict.tocMinOneTurnNotice
+                                : dict.tocDeleteOneTitle
+                            }
+                            aria-label={dict.tocDeleteOneTitle}
+                            className={`flex w-5 items-center justify-center border-l transition-colors disabled:opacity-25 ${
+                              whiteboardMode
+                                ? 'border-[#E2E8F0] text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#DC2626]'
+                                : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[#EF4444]'
+                            }`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        showReadButtons && onPlayFromTurn && (() => {
+                          const isPlayingThis =
+                            speechTocId === turn.id && speechState === 'playing';
+                          const isPausedThis =
+                            speechTocId === turn.id && speechState === 'paused';
+                          const btnTitle = isPlayingThis
+                            ? dict.speechPauseTitle
+                            : isPausedThis
+                            ? dict.speechResumeTitle
+                            : dict.tocPlayFromHereTitle;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onPlayFromTurn(turn.id);
+                              }}
+                              title={btnTitle}
+                              aria-label={btnTitle}
+                              className={`flex w-7 shrink-0 items-center justify-center border-l transition-colors ${
+                                whiteboardMode
+                                  ? 'border-[#E2E8F0]'
+                                  : 'border-[var(--border-subtle)]'
+                              } ${
+                                isPlayingThis
+                                  ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                                  : isPausedThis
+                                  ? whiteboardMode
+                                    ? 'bg-[#F1F5F9] text-[var(--accent)] hover:bg-[#E2E8F0]'
+                                    : 'bg-[var(--bg-surface)] text-[var(--accent)] hover:bg-[var(--bg-hover)]'
+                                  : whiteboardMode
+                                  ? 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[var(--accent)]'
+                                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--accent)]'
+                              }`}
+                            >
+                              {isPlayingThis ? (
+                                <Pause className="h-3.5 w-3.5 shrink-0" />
+                              ) : isPausedThis ? (
+                                <Play className="h-3.5 w-3.5 shrink-0" />
+                              ) : (
+                                <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })()
+                      )}
                     </div>
                   </li>
                 );

@@ -35,6 +35,7 @@ export type ArchiveBlock =
 
 export interface AiSearchArchiveTurn {
   id: string;
+  sourceIndex: number;
   turnNumber: number;
   timestamp?: string;
   userBlocks: ArchiveBlock[];
@@ -776,6 +777,7 @@ function extractTurnContent(articleEl: Element, index: number): AiSearchArchiveT
 
   return {
     id,
+    sourceIndex: index,
     turnNumber,
     timestamp,
     userBlocks,
@@ -1099,4 +1101,181 @@ export function extractMarkdownHeadings(
   }
 
   return headings;
+}
+
+function replaceFirstNumberInElement(
+  doc: Document,
+  el: Element,
+  nextNum: number
+): boolean {
+  const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const val = node.nodeValue ?? '';
+    if (/\d+/.test(val)) {
+      node.nodeValue = val.replace(/\d+/, String(nextNum));
+      return true;
+    }
+    node = walker.nextNode();
+  }
+  return false;
+}
+
+function renumberArchiveDocument(doc: Document): void {
+  const remaining = Array.from(doc.querySelectorAll('article.arch-turn'));
+  const pendingIds: Array<{ el: Element; nextId: string }> = [];
+
+  remaining.forEach((el, idx) => {
+    const newNum = idx + 1;
+    if (el.hasAttribute('data-turn')) {
+      el.setAttribute('data-turn', String(newNum));
+    }
+
+    const curId = el.getAttribute('id') ?? '';
+    const idMatch = curId.match(/^(arch-turn-|turn-)(\d+)$/i);
+    if (idMatch) {
+      pendingIds.push({ el, nextId: `${idMatch[1]}${newNum}` });
+      el.removeAttribute('id');
+    }
+
+    const numEl = el.querySelector('.arch-turn-num, .turn-num');
+    if (numEl) {
+      replaceFirstNumberInElement(doc, numEl, newNum);
+    } else {
+      const headBadges = el.querySelectorAll(
+        '.arch-turn-head span, .arch-turn-header span, .arch-turn-head button, .arch-turn-header button'
+      );
+      for (const badge of Array.from(headBadges)) {
+        const txt = (badge.textContent ?? '').trim();
+        if (/^(?:TURN\s*|#)\d+$/i.test(txt)) {
+          replaceFirstNumberInElement(doc, badge, newNum);
+          break;
+        }
+      }
+    }
+  });
+
+  for (const item of pendingIds) {
+    item.el.setAttribute('id', item.nextId);
+  }
+
+  const totalCount = remaining.length;
+  const countAttrEls = Array.from(doc.querySelectorAll('[data-turn-count]'));
+  for (const el of countAttrEls) {
+    if (el.closest('article.arch-turn')) continue;
+    el.setAttribute('data-turn-count', String(totalCount));
+    if (el.children.length === 0 && /\d+/.test(el.textContent ?? '')) {
+      replaceFirstNumberInElement(doc, el, totalCount);
+    }
+  }
+
+  const headerScopes = Array.from(
+    doc.querySelectorAll('header, .arch-header, .arch-meta, .arch-stats')
+  );
+  for (const scope of headerScopes) {
+    if (scope.closest('article.arch-turn')) continue;
+    const candidates = Array.from(scope.querySelectorAll('*'));
+    for (const el of candidates) {
+      if (el.closest('article.arch-turn')) continue;
+      if (el.children.length > 0) continue;
+      const trimmed = (el.textContent ?? '').trim();
+      if (!trimmed) continue;
+      const isExplicitClass = /\b(arch-turn-count|turn-count)\b/i.test(
+        typeof el.className === 'string' ? el.className : ''
+      );
+      if (
+        /^(?:ターン\s*[:：]\s*)\d+$/.test(trimmed) ||
+        /^\d+\s*(?:ターン|turns?)$/i.test(trimmed) ||
+        (isExplicitClass && /^\d+$/.test(trimmed))
+      ) {
+        replaceFirstNumberInElement(doc, el, totalCount);
+      }
+    }
+  }
+}
+
+function serializeHtmlArchiveDocument(doc: Document, originalHtml: string): string {
+  const doctypeMatch = originalHtml.match(/^\s*(<!DOCTYPE[^>]*>\s*)/i);
+  const doctype = doctypeMatch ? doctypeMatch[1] : '<!DOCTYPE html>\n';
+  return `${doctype}${doc.documentElement.outerHTML}`;
+}
+
+export function deleteArchiveTurnsByIndices(
+  rawHtml: string,
+  indicesToDelete: number[]
+): string | null {
+  if (!isAiSearchArchiveHtml(rawHtml) || typeof DOMParser === 'undefined') {
+    return null;
+  }
+  const uniqueIndices = Array.from(
+    new Set(indicesToDelete.filter((n) => Number.isInteger(n) && n >= 0))
+  );
+  if (uniqueIndices.length === 0) return null;
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml, 'text/html');
+    const turnElements = Array.from(doc.querySelectorAll('article.arch-turn'));
+    if (turnElements.length <= 1) return null;
+
+    const validToRemove = uniqueIndices.filter((i) => i < turnElements.length);
+    if (validToRemove.length === 0) return null;
+    if (turnElements.length - validToRemove.length < 1) return null;
+
+    for (const idx of validToRemove) {
+      turnElements[idx].remove();
+    }
+
+    renumberArchiveDocument(doc);
+    return serializeHtmlArchiveDocument(doc, rawHtml);
+  } catch {
+    return null;
+  }
+}
+
+export function moveArchiveTurnByIndex(
+  rawHtml: string,
+  fromIndex: number,
+  toIndex: number
+): string | null {
+  if (!isAiSearchArchiveHtml(rawHtml) || typeof DOMParser === 'undefined') {
+    return null;
+  }
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex === toIndex
+  ) {
+    return null;
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml, 'text/html');
+    const turnElements = Array.from(doc.querySelectorAll('article.arch-turn'));
+    if (
+      fromIndex < 0 ||
+      fromIndex >= turnElements.length ||
+      toIndex < 0 ||
+      toIndex >= turnElements.length
+    ) {
+      return null;
+    }
+
+    const movingEl = turnElements[fromIndex];
+    const targetEl = turnElements[toIndex];
+    const parent = targetEl.parentNode;
+    if (!parent) return null;
+
+    if (toIndex < fromIndex) {
+      parent.insertBefore(movingEl, targetEl);
+    } else {
+      parent.insertBefore(movingEl, targetEl.nextSibling);
+    }
+
+    renumberArchiveDocument(doc);
+    return serializeHtmlArchiveDocument(doc, rawHtml);
+  } catch {
+    return null;
+  }
 }

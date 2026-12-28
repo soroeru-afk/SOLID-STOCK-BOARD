@@ -436,6 +436,19 @@ export interface UiDictionary {
   archiveToggleTurnTitle: string;
   tocPlayFromHereTitle: string;
   tocToggleReadButtonsTitle: string;
+  tocEditBtn: string;
+  tocEditDoneBtn: string;
+  tocEditTitle: string;
+  tocSelectAll: string;
+  tocDeselectAll: string;
+  tocDeleteSelected: string;
+  tocDeleteSelectedTitle: string;
+  tocDeleteAfter: string;
+  tocDeleteAfterTitle: string;
+  tocMoveUpTitle: string;
+  tocMoveDownTitle: string;
+  tocDeleteOneTitle: string;
+  tocMinOneTurnNotice: string;
 }
 
 const JA: UiDictionary = {
@@ -868,6 +881,19 @@ const JA: UiDictionary = {
   archiveToggleTurnTitle: 'このターンを折りたたむ / 展開する',
   tocPlayFromHereTitle: 'この項目から読み上げを開始',
   tocToggleReadButtonsTitle: '目次ごとの読み上げボタンを表示 / 非表示',
+  tocEditBtn: '目次編集',
+  tocEditDoneBtn: '編集終了',
+  tocEditTitle: '目次のターン単位で削除・並び替えを行う',
+  tocSelectAll: '全選択',
+  tocDeselectAll: '解除',
+  tocDeleteSelected: '削除',
+  tocDeleteSelectedTitle: 'チェックしたターンを削除（最低1件は残ります）',
+  tocDeleteAfter: '以降削除',
+  tocDeleteAfterTitle: '選択中（またはチェック中）のターン以降を末尾まで削除',
+  tocMoveUpTitle: '1つ上へ移動',
+  tocMoveDownTitle: '1つ下へ移動',
+  tocDeleteOneTitle: 'このターンを削除',
+  tocMinOneTurnNotice: '最低1ターン残す必要があります',
 };
 
 const EN: UiDictionary = {
@@ -1300,6 +1326,19 @@ const EN: UiDictionary = {
   archiveToggleTurnTitle: 'Collapse / Expand turn',
   tocPlayFromHereTitle: 'Read aloud from this item',
   tocToggleReadButtonsTitle: 'Show / Hide read-aloud buttons in outline',
+  tocEditBtn: 'EDIT',
+  tocEditDoneBtn: 'DONE',
+  tocEditTitle: 'Delete or reorder turns from outline',
+  tocSelectAll: 'All',
+  tocDeselectAll: 'None',
+  tocDeleteSelected: 'Delete',
+  tocDeleteSelectedTitle: 'Delete checked turns (at least 1 must remain)',
+  tocDeleteAfter: 'Cut After',
+  tocDeleteAfterTitle: 'Delete from selected or checked turn to end',
+  tocMoveUpTitle: 'Move turn up',
+  tocMoveDownTitle: 'Move turn down',
+  tocDeleteOneTitle: 'Delete this turn',
+  tocMinOneTurnNotice: 'At least 1 turn must remain',
 };
 
 export function getDict(lang: AppLanguage): UiDictionary {
