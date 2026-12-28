@@ -43,6 +43,7 @@ import {
   replaceCategoryPrefix,
   sanitizeCategorySegment,
 } from '../lib/categoryPath';
+import { CategoryMoveModal } from './CategoryMoveModal';
 import {
   captureDropEntriesSync,
   DroppedPayload,
@@ -1981,138 +1982,58 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
         });
         const rootDisabled =
           moveModalBusy || allAlreadyRoot || rootHasCollision;
+        const summary =
+          moveModalTargets.length === 1
+            ? formatCategoryBreadcrumb(moveModalTargets[0])
+            : moveModalTargets.map((t) => formatCategoryBreadcrumb(t)).join(', ');
 
         return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-            onClick={() => {
+          <CategoryMoveModal
+            open={true}
+            title={dict.moveCategoryModalTitle}
+            sourceLabel={dict.moveCategorySourceLabel}
+            sourceCount={moveModalTargets.length}
+            sourceSummary={summary}
+            targetLabel={dict.moveCategoryTargetLabel}
+            categories={categories}
+            busy={moveModalBusy}
+            error={moveModalError}
+            dict={dict}
+            rootOption={{
+              label: dict.moveCategoryRootOption,
+              disabled: rootDisabled,
+              isCurrent: allAlreadyRoot,
+              hasCollision: rootHasCollision,
+              onSelect: () => void executeMoveModal(null),
+            }}
+            getRowMeta={(cat) => {
+              const isSelfOrDesc = moveModalTargets.some((t) =>
+                isDescendantOrSelfCategory(cat.name, t)
+              );
+              const isCurrentParent =
+                moveModalTargets.length === 1 &&
+                getCategoryParent(moveModalTargets[0]) === cat.name;
+              const hasCollision =
+                !isSelfOrDesc &&
+                moveModalTargets.some((t) => {
+                  const nextPath = `${cat.name}/${getCategoryLeafName(t)}`;
+                  return (
+                    nextPath !== t &&
+                    existingCatSet.has(nextPath) &&
+                    !moveModalTargets.includes(nextPath)
+                  );
+                });
+              return {
+                disabled: isSelfOrDesc || isCurrentParent || hasCollision,
+                isCurrent: isCurrentParent,
+                hasCollision,
+              };
+            }}
+            onSelectCategory={(catName) => void executeMoveModal(catName)}
+            onClose={() => {
               if (!moveModalBusy) setMoveModalTargets(null);
             }}
-          >
-            <div
-              className="w-full max-w-sm border border-[var(--border-strong)] bg-[var(--bg-panel)] p-4 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="mb-3 flex items-center justify-between border-b border-[var(--border-main)] pb-2">
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                  {dict.moveCategoryModalTitle}
-                </h3>
-                <button
-                  type="button"
-                  disabled={moveModalBusy}
-                  onClick={() => setMoveModalTargets(null)}
-                  aria-label={dict.close}
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="mb-3 border border-[var(--border-main)] bg-[var(--bg-surface)] px-2.5 py-2">
-                <div className="mb-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                  {dict.moveCategorySourceLabel} ({moveModalTargets.length})
-                </div>
-                <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                  {moveModalTargets.length === 1
-                    ? formatCategoryBreadcrumb(moveModalTargets[0])
-                    : moveModalTargets
-                        .map((t) => formatCategoryBreadcrumb(t))
-                        .join(', ')}
-                </div>
-              </div>
-
-              <div className="mb-1.5 text-[10px] font-semibold text-[var(--text-muted)]">
-                {dict.moveCategoryTargetLabel}
-              </div>
-
-              <div className="max-h-64 space-y-1 overflow-y-auto border border-[var(--border-main)] bg-[var(--bg-surface)] p-1.5">
-                <button
-                  type="button"
-                  disabled={rootDisabled}
-                  onClick={() => void executeMoveModal(null)}
-                  className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate">
-                      {dict.moveCategoryRootOption}
-                    </span>
-                  </span>
-                  {allAlreadyRoot ? (
-                    <span className="shrink-0 border border-[var(--border-main)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
-                      {dict.moveCategoryCurrentBadge}
-                    </span>
-                  ) : rootHasCollision ? (
-                    <span className="shrink-0 border border-[#DC2626]/50 px-1 py-0.5 text-[9px] text-[#DC2626]">
-                      {dict.moveCategoryCollisionBadge}
-                    </span>
-                  ) : null}
-                </button>
-
-                {categories.map((cat) => {
-                  const isSelfOrDesc = moveModalTargets.some((t) =>
-                    isDescendantOrSelfCategory(cat.name, t)
-                  );
-                  const isCurrentParent =
-                    moveModalTargets.length === 1 &&
-                    getCategoryParent(moveModalTargets[0]) === cat.name;
-                  const hasCollision =
-                    !isSelfOrDesc &&
-                    moveModalTargets.some((t) => {
-                      const nextPath = `${cat.name}/${getCategoryLeafName(t)}`;
-                      return (
-                        nextPath !== t &&
-                        existingCatSet.has(nextPath) &&
-                        !moveModalTargets.includes(nextPath)
-                      );
-                    });
-                  const itemDisabled =
-                    moveModalBusy ||
-                    isSelfOrDesc ||
-                    isCurrentParent ||
-                    hasCollision;
-
-                  return (
-                    <button
-                      key={cat.name}
-                      type="button"
-                      disabled={itemDisabled}
-                      onClick={() => void executeMoveModal(cat.name)}
-                      className="flex w-full items-center justify-between gap-2 border border-transparent px-2 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        <span
-                          className="truncate"
-                          title={formatCategoryBreadcrumb(cat.name)}
-                        >
-                          {formatCategoryDisplayOption(cat.name)}
-                        </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1">
-                        {isCurrentParent && (
-                          <span className="border border-[var(--border-main)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
-                            {dict.moveCategoryCurrentBadge}
-                          </span>
-                        )}
-                        {hasCollision && (
-                          <span className="border border-[#DC2626]/50 px-1 py-0.5 text-[9px] text-[#DC2626]">
-                            {dict.moveCategoryCollisionBadge}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {moveModalError && (
-                <p className="mt-2 text-[11px] text-[#DC2626]">
-                  {moveModalError}
-                </p>
-              )}
-            </div>
-          </div>
+          />
         );
       })()}
     </aside>

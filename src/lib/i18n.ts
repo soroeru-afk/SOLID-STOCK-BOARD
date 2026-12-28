@@ -120,7 +120,12 @@ export interface UiDictionary {
   batchMarkCountSuffix: string;
   moveToCategoryBtn: string;
   moveToCategoryTitle: string;
+  moveItemModalTitle: string;
   moveTargetCategoryLabel: string;
+  moveConfirmBtn: string;
+  movingConfirmBtn: string;
+  moveSelectedTargetPrefix: string;
+  moveSelectPrompt: string;
   noOtherCategories: string;
   selectedCountSuffix: string;
   activeOpenLabel: string;
@@ -550,7 +555,12 @@ const JA: UiDictionary = {
   batchMarkCountSuffix: '件',
   moveToCategoryBtn: 'MOVE',
   moveToCategoryTitle: '選択したメモを別カテゴリへ移動',
+  moveItemModalTitle: 'ファイルの移動先を選択',
   moveTargetCategoryLabel: '移動先カテゴリ',
+  moveConfirmBtn: '移動',
+  movingConfirmBtn: '移動中...',
+  moveSelectedTargetPrefix: '移動先',
+  moveSelectPrompt: '移動先を選択してください',
   noOtherCategories: '移動先の他カテゴリがありません',
   selectedCountSuffix: '件選択中',
   activeOpenLabel: '表示中',
@@ -977,7 +987,12 @@ const EN: UiDictionary = {
   batchMarkCountSuffix: ' selected',
   moveToCategoryBtn: 'MOVE',
   moveToCategoryTitle: 'Move selected note(s) to another category',
+  moveItemModalTitle: 'Select Destination Category',
   moveTargetCategoryLabel: 'Move to Category',
+  moveConfirmBtn: 'MOVE',
+  movingConfirmBtn: 'MOVING...',
+  moveSelectedTargetPrefix: 'Target',
+  moveSelectPrompt: 'Select a destination',
   noOtherCategories: 'No other categories available',
   selectedCountSuffix: ' selected',
   activeOpenLabel: 'OPEN',
