@@ -19,6 +19,8 @@ import {
   EditorFontFamily,
   EditorSettings,
   EditorViewMode,
+  ItemListEntry,
+  ItemShortcut,
   ItemStatus,
   MarkId,
   MediaAsset,
@@ -120,6 +122,7 @@ const MANUAL_ORDER_STORAGE_KEY = STORAGE_KEYS.MANUAL_ORDER;
 const CATEGORY_ORDER_STORAGE_KEY = STORAGE_KEYS.CATEGORY_ORDER;
 const ITEM_MARKS_STORAGE_KEY = STORAGE_KEYS.ITEM_MARKS;
 const VISUAL_MARKS_STORAGE_KEY = STORAGE_KEYS.VISUAL_MARKS;
+const ITEM_SHORTCUTS_STORAGE_KEY = STORAGE_KEYS.ITEM_SHORTCUTS;
 const SORT_OPTION_STORAGE_KEY = STORAGE_KEYS.SORT_OPTION;
 
 const DEFAULT_SETTINGS: EditorSettings = {
@@ -170,12 +173,12 @@ const MIN_EDITOR_WIDTH = 560;
 
 const THEME_META: Record<
   AppTheme,
-  { label: string; swatch: string; themeColor: string; next: AppTheme }
+  { label: string; swatch: string; next: AppTheme }
 > = {
-  black: { label: 'BLACK', swatch: '#0F1216', themeColor: '#0F1216', next: 'gray' },
-  gray: { label: 'GRAY', swatch: '#D5D8DC', themeColor: '#D8D8D8', next: 'mono' },
-  mono: { label: 'MONO', swatch: '#FFFFFF', themeColor: '#FFFFFF', next: 'paper' },
-  paper: { label: 'PAPER', swatch: '#D95430', themeColor: '#F4EFE6', next: 'black' },
+  black: { label: 'BLACK', swatch: '#0F1216', next: 'gray' },
+  gray: { label: 'GRAY', swatch: '#D5D8DC', next: 'mono' },
+  mono: { label: 'MONO', swatch: '#FFFFFF', next: 'paper' },
+  paper: { label: 'PAPER', swatch: '#D95430', next: 'black' },
 };
 
 function loadInitialSettings(): EditorSettings {
@@ -258,6 +261,9 @@ export default function App({ initialWorkspace }: AppProps) {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(
     () => initialWorkspace?.selectedItemId ?? null
   );
+  const [selectedShortcutId, setSelectedShortcutId] = useState<string | null>(
+    null
+  );
   const [categoryMedia, setCategoryMedia] = useState<MediaAsset[]>(
     () => initialWorkspace?.categoryMedia ?? []
   );
@@ -269,16 +275,6 @@ export default function App({ initialWorkspace }: AppProps) {
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [paneWidths, setPaneWidths] = useState<PaneWidths>(loadInitialWidths);
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
-
-  useEffect(() => {
-    const themeColor = THEME_META[settings.theme]?.themeColor || '#0F1216';
-    document.documentElement.setAttribute('data-theme', settings.theme);
-    document.body.style.backgroundColor = themeColor;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute('content', themeColor);
-    }
-  }, [settings.theme]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<'all' | 'category'>('all');
@@ -336,6 +332,34 @@ export default function App({ initialWorkspace }: AppProps) {
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? parsed
         : {};
+    } catch {
+      return {};
+    }
+  });
+  const [shortcutsMap, setShortcutsMap] = useState<
+    Record<string, ItemShortcut[]>
+  >(() => {
+    try {
+      const raw = kvGet(ITEM_SHORTCUTS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      const valid: Record<string, ItemShortcut[]> = {};
+      for (const [k, list] of Object.entries(parsed)) {
+        if (!Array.isArray(list)) continue;
+        valid[k] = list.filter(
+          (entry): entry is ItemShortcut =>
+            Boolean(entry) &&
+            typeof entry === 'object' &&
+            typeof (entry as ItemShortcut).id === 'string' &&
+            typeof (entry as ItemShortcut).categoryName === 'string' &&
+            typeof (entry as ItemShortcut).sourceCategoryName === 'string' &&
+            typeof (entry as ItemShortcut).sourceFileName === 'string'
+        );
+      }
+      return valid;
     } catch {
       return {};
     }
@@ -440,6 +464,10 @@ export default function App({ initialWorkspace }: AppProps) {
   selectedCategoryRef.current = selectedCategory;
   const selectedItemIdRef = useRef<string | null>(selectedItemId);
   selectedItemIdRef.current = selectedItemId;
+  const selectedShortcutIdRef = useRef<string | null>(selectedShortcutId);
+  selectedShortcutIdRef.current = selectedShortcutId;
+  const shortcutsMapRef = useRef<Record<string, ItemShortcut[]>>(shortcutsMap);
+  shortcutsMapRef.current = shortcutsMap;
   const manualTitleItemIdsRef = useRef<Set<string>>(new Set());
   const isCreatingItemRef = useRef(false);
   const searchQueryRef = useRef(searchQuery);
@@ -467,10 +495,39 @@ export default function App({ initialWorkspace }: AppProps) {
     return sortCategoriesHierarchically(categories, saved);
   }, [categories, categoryOrderMap, backend?.rootName]);
 
-  const selectedItem = useMemo(
-    () => items.find((it) => it.id === selectedItemId) ?? null,
-    [items, selectedItemId]
+  const activeShortcuts = useMemo(
+    () => shortcutsMap[backend?.rootName ?? 'default'] ?? [],
+    [shortcutsMap, backend?.rootName]
   );
+
+  const persistShortcuts = useCallback(
+    async (
+      nextList: ItemShortcut[],
+      targetBackend?: WorkspaceBackend | null
+    ) => {
+      const activeBackend = targetBackend ?? backendRef.current;
+      const rootKey = activeBackend?.rootName ?? 'default';
+      const nextMap = { ...shortcutsMapRef.current, [rootKey]: nextList };
+      shortcutsMapRef.current = nextMap;
+      setShortcutsMap(nextMap);
+      kvSet(ITEM_SHORTCUTS_STORAGE_KEY, JSON.stringify(nextMap));
+      if (activeBackend?.writeShortcuts) {
+        await activeBackend.writeShortcuts(nextList);
+      }
+    },
+    []
+  );
+
+  const selectedItem = useMemo(() => {
+    if (!selectedItemId) return null;
+    const inCurrent = items.find((it) => it.id === selectedItemId);
+    if (inCurrent) return inCurrent;
+    for (const list of Object.values(itemsByCategory)) {
+      const found = list.find((it) => it.id === selectedItemId);
+      if (found) return found;
+    }
+    return null;
+  }, [items, itemsByCategory, selectedItemId]);
 
   const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
     setSettings((prev) => {
@@ -582,6 +639,22 @@ export default function App({ initialWorkspace }: AppProps) {
     },
     [paneWidths, settings.showControlPanel]
   );
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', settings.theme);
+    const themeColorMap: Record<AppTheme, string> = {
+      black: '#090B0E',
+      gray: '#CFCFCF',
+      mono: '#FFFFFF',
+      paper: '#EDE5D6',
+    };
+    const themeColor = themeColorMap[settings.theme] || '#090B0E';
+    document.body.style.backgroundColor = themeColor;
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute('content', themeColor);
+    }
+  }, [settings.theme]);
 
   useEffect(() => {
     if (!themeDropdownOpen) return;
@@ -724,10 +797,51 @@ export default function App({ initialWorkspace }: AppProps) {
     []
   );
 
+  const ensureShortcutSourceCategoriesLoaded = useCallback(
+    (
+      activeBackend: WorkspaceBackend,
+      categoryName: string,
+      epoch: number,
+      shortcutsList: ItemShortcut[]
+    ) => {
+      const sourceCats = Array.from(
+        new Set(
+          shortcutsList
+            .filter((s) => s.categoryName === categoryName)
+            .map((s) => s.sourceCategoryName)
+        )
+      ).filter(
+        (srcCat) =>
+          srcCat !== categoryName &&
+          itemsByCategoryRef.current[srcCat] === undefined
+      );
+      if (sourceCats.length === 0) return;
+
+      void Promise.all(
+        sourceCats.map(async (srcCat) => {
+          try {
+            const loaded = await activeBackend.listItems(srcCat);
+            if (workspaceEpochRef.current !== epoch) return;
+            setItemsByCategory((prev) =>
+              prev[srcCat] !== undefined ? prev : { ...prev, [srcCat]: loaded }
+            );
+          } catch {
+            if (workspaceEpochRef.current !== epoch) return;
+            setItemsByCategory((prev) =>
+              prev[srcCat] !== undefined ? prev : { ...prev, [srcCat]: [] }
+            );
+          }
+        })
+      );
+    },
+    []
+  );
+
   const loadCategoryContents = useCallback(
     async (activeBackend: WorkspaceBackend, categoryName: string) => {
       const epoch = workspaceEpochRef.current;
       const cached = itemsByCategoryRef.current[categoryName];
+      const currentShortcuts = shortcutsMapRef.current[activeBackend.rootName] ?? [];
       setCategoryMedia([]);
 
       if (cached) {
@@ -757,13 +871,25 @@ export default function App({ initialWorkspace }: AppProps) {
         setItems(loadedItems);
         setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
         setCheckedItemIds((prev) =>
-          prev.filter((id) => loadedItems.some((it) => it.id === id))
+          prev.filter(
+            (key) =>
+              loadedItems.some((it) => it.id === key) ||
+              currentShortcuts.some(
+                (s) => s.categoryName === categoryName && `shortcut::${s.id}` === key
+              )
+          )
         );
         setSelectedItemId((prev) =>
           pickNextItemIdForCategory(loadedItems, categoryName, prev)
         );
         setIsCategoryLoading(false);
 
+        ensureShortcutSourceCategoriesLoaded(
+          activeBackend,
+          categoryName,
+          epoch,
+          currentShortcuts
+        );
         loadCategoryMediaDeferred(activeBackend, categoryName, epoch);
       } finally {
         if (
@@ -774,7 +900,11 @@ export default function App({ initialWorkspace }: AppProps) {
         }
       }
     },
-    [loadCategoryMediaDeferred, pickNextItemIdForCategory]
+    [
+      ensureShortcutSourceCategoriesLoaded,
+      loadCategoryMediaDeferred,
+      pickNextItemIdForCategory,
+    ]
   );
 
   const refreshWorkspace = useCallback(
@@ -802,6 +932,26 @@ export default function App({ initialWorkspace }: AppProps) {
             void activeBackend.writeCategoryOrder(savedOrder);
           }
         }
+
+        const shortcutRootKey = activeBackend.rootName;
+        let currentShortcuts = shortcutsMapRef.current[shortcutRootKey] ?? [];
+        if (activeBackend.readShortcuts) {
+          const folderShortcuts = await activeBackend.readShortcuts();
+          if (workspaceEpochRef.current !== epoch) return;
+          if (folderShortcuts !== null) {
+            currentShortcuts = folderShortcuts;
+            const nextScMap = {
+              ...shortcutsMapRef.current,
+              [shortcutRootKey]: folderShortcuts,
+            };
+            shortcutsMapRef.current = nextScMap;
+            setShortcutsMap(nextScMap);
+            kvSet(ITEM_SHORTCUTS_STORAGE_KEY, JSON.stringify(nextScMap));
+          } else if (currentShortcuts.length > 0 && activeBackend.writeShortcuts) {
+            void activeBackend.writeShortcuts(currentShortcuts);
+          }
+        }
+
         const sortedCats = sortCategoriesHierarchically(cats, savedOrder);
         const catCountMap = new Map<string, number>(
           cats.map((c) => [c.name, c.itemCount])
@@ -814,11 +964,18 @@ export default function App({ initialWorkspace }: AppProps) {
         } else if (
           savedSelection?.categoryName &&
           catCountMap.has(savedSelection.categoryName) &&
-          (catCountMap.get(savedSelection.categoryName) ?? 0) > 0
+          ((catCountMap.get(savedSelection.categoryName) ?? 0) > 0 ||
+            currentShortcuts.some(
+              (s) => s.categoryName === savedSelection.categoryName
+            ))
         ) {
           nextCat = savedSelection.categoryName;
         } else {
-          const firstNonEmpty = sortedCats.find((c) => c.itemCount > 0);
+          const firstNonEmpty = sortedCats.find(
+            (c) =>
+              c.itemCount > 0 ||
+              currentShortcuts.some((s) => s.categoryName === c.name)
+          );
           nextCat = firstNonEmpty?.name ?? sortedCats[0]?.name ?? null;
         }
 
@@ -836,24 +993,55 @@ export default function App({ initialWorkspace }: AppProps) {
           setItems(loadedItems);
           setItemsByCategory({ [nextCat]: loadedItems });
           setCheckedItemIds((prev) =>
-            prev.filter((id) => loadedItems.some((it) => it.id === id))
+            prev.filter(
+              (key) =>
+                loadedItems.some((it) => it.id === key) ||
+                currentShortcuts.some(
+                  (s) => s.categoryName === nextCat && `shortcut::${s.id}` === key
+                )
+            )
           );
-          setSelectedItemId((prev) => {
-            if (prev && loadedItems.some((it) => it.id === prev)) return prev;
-            const preferredId =
-              savedSelection?.categoryName === nextCat
-                ? savedSelection.itemId
-                : null;
-            return pickInitialItemId(
-              loadedItems,
-              activeBackend.rootName,
-              nextCat,
-              preferredId
+
+          const activeSc = selectedShortcutIdRef.current
+            ? currentShortcuts.find(
+                (s) =>
+                  s.id === selectedShortcutIdRef.current &&
+                  s.categoryName === nextCat
+              ) ?? null
+            : null;
+          if (!activeSc) {
+            if (selectedShortcutIdRef.current !== null) {
+              setSelectedShortcutId(null);
+            }
+            setSelectedItemId((prev) => {
+              if (prev && loadedItems.some((it) => it.id === prev)) return prev;
+              const preferredId =
+                savedSelection?.categoryName === nextCat
+                  ? savedSelection.itemId
+                  : null;
+              return pickInitialItemId(
+                loadedItems,
+                activeBackend.rootName,
+                nextCat,
+                preferredId
+              );
+            });
+            loadCategoryMediaDeferred(activeBackend, nextCat, epoch);
+          } else {
+            loadCategoryMediaDeferred(
+              activeBackend,
+              activeSc.sourceCategoryName,
+              epoch
             );
-          });
+          }
           setIsWorkspaceLoading(false);
 
-          loadCategoryMediaDeferred(activeBackend, nextCat, epoch);
+          ensureShortcutSourceCategoriesLoaded(
+            activeBackend,
+            nextCat,
+            epoch,
+            currentShortcuts
+          );
           scheduleBackgroundCategoryLoad(activeBackend, sortedCats, nextCat, epoch);
         } else {
           selectedCategoryRef.current = null;
@@ -866,6 +1054,7 @@ export default function App({ initialWorkspace }: AppProps) {
           setItems([]);
           setItemsByCategory({});
           setSelectedItemId(null);
+          setSelectedShortcutId(null);
           setIsWorkspaceLoading(false);
         }
       } finally {
@@ -874,7 +1063,11 @@ export default function App({ initialWorkspace }: AppProps) {
         }
       }
     },
-    [loadCategoryMediaDeferred, scheduleBackgroundCategoryLoad]
+    [
+      ensureShortcutSourceCategoriesLoaded,
+      loadCategoryMediaDeferred,
+      scheduleBackgroundCategoryLoad,
+    ]
   );
 
   const resolveUniqueHtmlFileName = useCallback(
@@ -951,8 +1144,25 @@ export default function App({ initialWorkspace }: AppProps) {
           : prev
       );
       setSelectedItemId((prev) => (prev === oldId ? newId : prev));
+
+      const currentSc = shortcutsMapRef.current[rootPrefix] ?? [];
+      if (
+        currentSc.some(
+          (s) =>
+            s.sourceCategoryName === categoryName &&
+            s.sourceFileName === oldFileName
+        )
+      ) {
+        const nextSc = currentSc.map((s) =>
+          s.sourceCategoryName === categoryName &&
+          s.sourceFileName === oldFileName
+            ? { ...s, sourceFileName: newFileName }
+            : s
+        );
+        void persistShortcuts(nextSc);
+      }
     },
-    [backend?.rootName]
+    [backend?.rootName, persistShortcuts]
   );
 
   const flushPendingSave = useCallback(
@@ -1164,9 +1374,11 @@ export default function App({ initialWorkspace }: AppProps) {
   }, [initialWorkspace, refreshWorkspace]);
 
   useEffect(() => {
-    if (!backend || !selectedCategory || !selectedItemId) return;
+    if (!backend || !selectedCategory || !selectedItemId || selectedShortcutId) {
+      return;
+    }
     saveLastSelectionForRoot(backend.rootName, selectedCategory, selectedItemId);
-  }, [backend, selectedCategory, selectedItemId]);
+  }, [backend, selectedCategory, selectedItemId, selectedShortcutId]);
 
   const handleOpenLocalFolder = async () => {
     await flushPendingSave();
@@ -1267,6 +1479,7 @@ export default function App({ initialWorkspace }: AppProps) {
     setStatusFilter('すべて');
     setCheckedItemIds([]);
     setCheckedCategories([]);
+    setSelectedShortcutId(null);
     setBackupDiffReport(null);
 
     const virtual = await createVirtualBackend();
@@ -1294,6 +1507,7 @@ export default function App({ initialWorkspace }: AppProps) {
     kvRemove(CATEGORY_ORDER_STORAGE_KEY);
     kvRemove(ITEM_MARKS_STORAGE_KEY);
     kvRemove(VISUAL_MARKS_STORAGE_KEY);
+    kvRemove(ITEM_SHORTCUTS_STORAGE_KEY);
     kvRemove(STORAGE_KEYS.LAST_SELECTION);
 
     setCheckedItemIds([]);
@@ -1302,6 +1516,9 @@ export default function App({ initialWorkspace }: AppProps) {
     setCategoryOrderMap({});
     setItemMarksMap({});
     setVisualMarksMap({});
+    shortcutsMapRef.current = {};
+    setShortcutsMap({});
+    setSelectedShortcutId(null);
     setSearchQuery('');
     setPanelFindActive(false);
     setStatusFilter('すべて');
@@ -1326,6 +1543,7 @@ export default function App({ initialWorkspace }: AppProps) {
     if (!backend || name === selectedCategory) return;
     await flushPendingSave();
     setLastRenamedIdPair(null);
+    setSelectedShortcutId(null);
     selectedCategoryRef.current = name;
     setSelectedCategory(name);
     await loadCategoryContents(backend, name);
@@ -1337,15 +1555,25 @@ export default function App({ initialWorkspace }: AppProps) {
   ) => {
     if (!backend) return;
     if (categoryName === selectedCategory) {
-      if (item.id !== selectedItemId) {
+      if (item.id !== selectedItemId || selectedShortcutId !== null) {
         await flushPendingSave();
         setLastRenamedIdPair(null);
+        const wasShortcut = selectedShortcutId !== null;
+        setSelectedShortcutId(null);
         setSelectedItemId(item.id);
+        if (wasShortcut) {
+          loadCategoryMediaDeferred(
+            backend,
+            item.categoryName,
+            workspaceEpochRef.current
+          );
+        }
       }
       return;
     }
     await flushPendingSave();
     setLastRenamedIdPair(null);
+    setSelectedShortcutId(null);
     const epoch = workspaceEpochRef.current;
     selectedCategoryRef.current = categoryName;
     setSelectedCategory(categoryName);
@@ -1362,17 +1590,82 @@ export default function App({ initialWorkspace }: AppProps) {
     ) {
       return;
     }
+    const currentShortcuts = shortcutsMapRef.current[backend.rootName] ?? [];
     setItems(loadedItems);
     setItemsByCategory((prev) => ({ ...prev, [categoryName]: loadedItems }));
     setCheckedItemIds((prev) =>
-      prev.filter((id) => loadedItems.some((it) => it.id === id))
+      prev.filter(
+        (key) =>
+          loadedItems.some((it) => it.id === key) ||
+          currentShortcuts.some(
+            (s) => s.categoryName === categoryName && `shortcut::${s.id}` === key
+          )
+      )
     );
     setSelectedItemId(
       loadedItems.some((it) => it.id === item.id)
         ? item.id
         : loadedItems[0]?.id ?? null
     );
+    ensureShortcutSourceCategoriesLoaded(
+      backend,
+      categoryName,
+      epoch,
+      currentShortcuts
+    );
     loadCategoryMediaDeferred(backend, categoryName, epoch);
+  };
+
+  const handleSelectShortcutFromTree = async (
+    shortcut: ItemShortcut,
+    targetItem: WorkspaceItem
+  ) => {
+    if (!backend) return;
+    await flushPendingSave();
+    setLastRenamedIdPair(null);
+    const epoch = workspaceEpochRef.current;
+
+    if (shortcut.categoryName !== selectedCategory) {
+      selectedCategoryRef.current = shortcut.categoryName;
+      setSelectedCategory(shortcut.categoryName);
+      const cached = itemsByCategoryRef.current[shortcut.categoryName];
+      setItems(cached ?? []);
+      setIsCategoryLoading(false);
+      setCategoryMedia([]);
+
+      setSelectedShortcutId(shortcut.id);
+      setSelectedItemId(targetItem.id);
+
+      const loadedItems = await backend.listItems(shortcut.categoryName);
+      if (
+        workspaceEpochRef.current !== epoch ||
+        selectedCategoryRef.current !== shortcut.categoryName
+      ) {
+        return;
+      }
+      setItems(loadedItems);
+      setItemsByCategory((prev) => ({
+        ...prev,
+        [shortcut.categoryName]: loadedItems,
+      }));
+    } else {
+      setSelectedShortcutId(shortcut.id);
+      setSelectedItemId(targetItem.id);
+    }
+
+    try {
+      const targetMedia = await backend.listCategoryMedia(
+        targetItem.categoryName
+      );
+      if (
+        workspaceEpochRef.current === epoch &&
+        selectedShortcutIdRef.current === shortcut.id
+      ) {
+        setCategoryMedia(targetMedia);
+      }
+    } catch {
+      // Ignore media load failure
+    }
   };
 
   const getCategoryOrderKey = useCallback(
@@ -1714,6 +2007,16 @@ export default function App({ initialWorkspace }: AppProps) {
 
         setCheckedCategories((prev) => prev.map(applyMovedPrefix));
 
+        const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+        if (currentSc.length > 0) {
+          const nextSc = currentSc.map((s) => ({
+            ...s,
+            categoryName: applyMovedPrefix(s.categoryName),
+            sourceCategoryName: applyMovedPrefix(s.sourceCategoryName),
+          }));
+          await persistShortcuts(nextSc);
+        }
+
         if (selectedItemId) {
           const slashIdx = selectedItemId.lastIndexOf('/');
           if (slashIdx > 0) {
@@ -1742,6 +2045,7 @@ export default function App({ initialWorkspace }: AppProps) {
       flushPendingSave,
       getCategoryOrderKey,
       orderedCategories,
+      persistShortcuts,
       refreshWorkspace,
       selectedCategory,
       selectedItemId,
@@ -1949,6 +2253,30 @@ export default function App({ initialWorkspace }: AppProps) {
       prev.map((n) => replaceCategoryPrefix(n, oldName, safeNewName))
     );
 
+    const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+    if (
+      currentSc.some(
+        (s) =>
+          isDescendantOrSelfCategory(s.categoryName, oldName) ||
+          isDescendantOrSelfCategory(s.sourceCategoryName, oldName)
+      )
+    ) {
+      const nextSc = currentSc.map((s) => ({
+        ...s,
+        categoryName: replaceCategoryPrefix(
+          s.categoryName,
+          oldName,
+          safeNewName
+        ),
+        sourceCategoryName: replaceCategoryPrefix(
+          s.sourceCategoryName,
+          oldName,
+          safeNewName
+        ),
+      }));
+      await persistShortcuts(nextSc);
+    }
+
     if (selectedItemId && selectedItemId.startsWith(`${oldName}/`)) {
       setSelectedItemId(`${safeNewName}${selectedItemId.slice(oldName.length)}`);
     }
@@ -2118,6 +2446,16 @@ export default function App({ initialWorkspace }: AppProps) {
 
     setCheckedCategories((prev) => prev.map(mapCatPath));
 
+    const currentScRenumber = shortcutsMapRef.current[backend.rootName] ?? [];
+    if (currentScRenumber.length > 0) {
+      const nextSc = currentScRenumber.map((s) => ({
+        ...s,
+        categoryName: mapCatPath(s.categoryName),
+        sourceCategoryName: mapCatPath(s.sourceCategoryName),
+      }));
+      await persistShortcuts(nextSc);
+    }
+
     if (selectedItemId) {
       const slashIdx = selectedItemId.lastIndexOf('/');
       if (slashIdx > 0) {
@@ -2217,6 +2555,20 @@ export default function App({ initialWorkspace }: AppProps) {
       return next;
     });
 
+    const currentScDelete = shortcutsMapRef.current[backend.rootName] ?? [];
+    const nextScDelete = currentScDelete.filter(
+      (s) => !isDeletedCat(s.categoryName) && !isDeletedCat(s.sourceCategoryName)
+    );
+    if (nextScDelete.length !== currentScDelete.length) {
+      await persistShortcuts(nextScDelete);
+    }
+    if (
+      selectedShortcutIdRef.current &&
+      !nextScDelete.some((s) => s.id === selectedShortcutIdRef.current)
+    ) {
+      setSelectedShortcutId(null);
+    }
+
     setCheckedCategories((prev) => prev.filter((n) => !isDeletedCat(n)));
     await refreshWorkspace(
       backend,
@@ -2235,15 +2587,25 @@ export default function App({ initialWorkspace }: AppProps) {
 
   const handleSelectItem = async (item: WorkspaceItem) => {
     if (item.categoryName === selectedCategory) {
-      if (item.id === selectedItemId) return;
+      if (item.id === selectedItemId && selectedShortcutId === null) return;
       await flushPendingSave();
       setLastRenamedIdPair(null);
+      const wasShortcut = selectedShortcutId !== null;
+      setSelectedShortcutId(null);
       setSelectedItemId(item.id);
+      if (wasShortcut && backend) {
+        loadCategoryMediaDeferred(
+          backend,
+          item.categoryName,
+          workspaceEpochRef.current
+        );
+      }
       return;
     }
     if (!backend) return;
     await flushPendingSave();
     setLastRenamedIdPair(null);
+    setSelectedShortcutId(null);
     const epoch = workspaceEpochRef.current;
     selectedCategoryRef.current = item.categoryName;
     setSelectedCategory(item.categoryName);
@@ -2260,6 +2622,7 @@ export default function App({ initialWorkspace }: AppProps) {
     ) {
       return;
     }
+    const currentShortcuts = shortcutsMapRef.current[backend.rootName] ?? [];
     setItems(loadedItems);
     setItemsByCategory((prev) => ({
       ...prev,
@@ -2267,7 +2630,15 @@ export default function App({ initialWorkspace }: AppProps) {
     }));
     if (!isGlobalSearch) {
       setCheckedItemIds((prev) =>
-        prev.filter((id) => loadedItems.some((it) => it.id === id))
+        prev.filter(
+          (key) =>
+            loadedItems.some((it) => it.id === key) ||
+            currentShortcuts.some(
+              (s) =>
+                s.categoryName === item.categoryName &&
+                `shortcut::${s.id}` === key
+            )
+        )
       );
     }
     setSelectedItemId(
@@ -2275,9 +2646,70 @@ export default function App({ initialWorkspace }: AppProps) {
         ? item.id
         : loadedItems[0]?.id ?? null
     );
+    ensureShortcutSourceCategoriesLoaded(
+      backend,
+      item.categoryName,
+      epoch,
+      currentShortcuts
+    );
     loadCategoryMediaDeferred(backend, item.categoryName, epoch);
   };
   handleSelectItemRef.current = handleSelectItem;
+
+  const handleSelectShortcut = async (
+    shortcut: ItemShortcut,
+    targetItem: WorkspaceItem
+  ) => {
+    if (!backend) return;
+    if (
+      selectedShortcutId === shortcut.id &&
+      selectedItemId === targetItem.id
+    ) {
+      return;
+    }
+    await flushPendingSave();
+    setLastRenamedIdPair(null);
+    const epoch = workspaceEpochRef.current;
+    setSelectedShortcutId(shortcut.id);
+    setSelectedItemId(targetItem.id);
+    try {
+      const targetMedia = await backend.listCategoryMedia(
+        targetItem.categoryName
+      );
+      if (
+        workspaceEpochRef.current === epoch &&
+        selectedShortcutIdRef.current === shortcut.id
+      ) {
+        setCategoryMedia(targetMedia);
+      }
+    } catch {
+      // Ignore media load failure
+    }
+  };
+
+  const handleJumpToShortcutSource = async (shortcut: ItemShortcut) => {
+    if (!backend) return;
+    const cachedList = itemsByCategoryRef.current[shortcut.sourceCategoryName];
+    let targetItem = cachedList?.find(
+      (it) => it.fileName === shortcut.sourceFileName
+    );
+    if (!targetItem) {
+      try {
+        const loaded = await backend.listItems(shortcut.sourceCategoryName);
+        setItemsByCategory((prev) => ({
+          ...prev,
+          [shortcut.sourceCategoryName]: loaded,
+        }));
+        targetItem = loaded.find((it) => it.fileName === shortcut.sourceFileName);
+      } catch {
+        targetItem = undefined;
+      }
+    }
+    if (targetItem) {
+      await handleSelectItem(targetItem);
+      setPanelStatusMsg(`OPENED SOURCE: ${shortcut.sourceCategoryName}/${shortcut.sourceFileName}`);
+    }
+  };
 
   const handleUpdateDraft = useCallback(
     (patch: Partial<Pick<WorkspaceItem, 'title' | 'status' | 'body'>>) => {
@@ -2460,7 +2892,7 @@ export default function App({ initialWorkspace }: AppProps) {
     [getItemMarkKey]
   );
 
-  const handleDeleteItems = async (targets: WorkspaceItem[]) => {
+  const deleteRealItemsCore = async (targets: WorkspaceItem[]) => {
     if (!backend || targets.length === 0) return;
     const targetIds = new Set(targets.map((t) => t.id));
     if (dirtyItemRef.current && targetIds.has(dirtyItemRef.current.item.id)) {
@@ -2533,7 +2965,26 @@ export default function App({ initialWorkspace }: AppProps) {
       return next;
     });
 
+    const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+    const remainingSc = currentSc.filter(
+      (s) => !deletedByCat.get(s.sourceCategoryName)?.has(s.sourceFileName)
+    );
+    if (remainingSc.length !== currentSc.length) {
+      await persistShortcuts(remainingSc);
+      if (
+        selectedShortcutIdRef.current &&
+        !remainingSc.some((s) => s.id === selectedShortcutIdRef.current)
+      ) {
+        setSelectedShortcutId(null);
+      }
+    }
+
     setCheckedItemIds((prev) => prev.filter((id) => !targetIds.has(id)));
+  };
+
+  const handleDeleteItems = async (targets: WorkspaceItem[]) => {
+    if (!backend || targets.length === 0) return;
+    await deleteRealItemsCore(targets);
     await refreshWorkspace(backend, selectedCategory ?? targets[0].categoryName);
     setPanelStatusMsg(
       targets.length === 1
@@ -2542,13 +2993,430 @@ export default function App({ initialWorkspace }: AppProps) {
     );
   };
 
-  const handleMoveItemsToCategory = async (
+  const handleDeleteEntries = async (entries: ItemListEntry[]) => {
+    if (!backend || entries.length === 0) return;
+    const shortcutEntries = entries.filter((e) => Boolean(e.shortcut));
+    const realTargets = entries
+      .filter((e) => !e.shortcut)
+      .map((e) => e.item);
+
+    if (shortcutEntries.length > 0) {
+      const deleteScIds = new Set(
+        shortcutEntries.map((e) => e.shortcut!.id)
+      );
+      const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+      const nextSc = currentSc.filter((s) => !deleteScIds.has(s.id));
+      await persistShortcuts(nextSc);
+
+      const deletedTokensByCat = new Map<string, Set<string>>();
+      for (const e of shortcutEntries) {
+        const sc = e.shortcut!;
+        let set = deletedTokensByCat.get(sc.categoryName);
+        if (!set) {
+          set = new Set<string>();
+          deletedTokensByCat.set(sc.categoryName, set);
+        }
+        set.add(`@shortcut::${sc.id}`);
+      }
+      setManualOrderMap((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [catName, delTokens] of deletedTokensByCat.entries()) {
+          const key = getOrderKey(catName);
+          if (next[key]) {
+            next[key] = next[key].filter((tok) => !delTokens.has(tok));
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      });
+
+      if (
+        selectedShortcutIdRef.current &&
+        deleteScIds.has(selectedShortcutIdRef.current)
+      ) {
+        setSelectedShortcutId(null);
+        setSelectedItemId(null);
+      }
+
+      const deletedKeys = new Set(shortcutEntries.map((e) => e.listKey));
+      setCheckedItemIds((prev) => prev.filter((k) => !deletedKeys.has(k)));
+    }
+
+    if (realTargets.length > 0) {
+      await deleteRealItemsCore(realTargets);
+      await refreshWorkspace(
+        backend,
+        selectedCategory ?? realTargets[0].categoryName
+      );
+    }
+
+    setPanelStatusMsg(
+      entries.length === 1
+        ? shortcutEntries.length === 1
+          ? `DELETED SHORTCUT: ${shortcutEntries[0].item.title}`
+          : `DELETED: ${entries[0].item.fileName}`
+        : `DELETED: ${entries.length} ITEMS`
+    );
+  };
+
+  const handleCopyItems = async (targets: WorkspaceItem[]) => {
+    if (!backend || targets.length === 0) return;
+    await flushPendingSave();
+
+    const copyWord = settings.lang === 'en' ? 'Copy' : 'コピー';
+    const byCategory = new Map<string, WorkspaceItem[]>();
+    for (const target of targets) {
+      const list = byCategory.get(target.categoryName) ?? [];
+      list.push(target);
+      byCategory.set(target.categoryName, list);
+    }
+
+    const copiedItems: WorkspaceItem[] = [];
+    const insertPairsByCat = new Map<
+      string,
+      Array<{ afterFileName: string; newFileName: string }>
+    >();
+
+    for (const [catName, catTargets] of byCategory.entries()) {
+      const existingList = await backend.listItems(catName);
+      const existingNamesLower = new Set(
+        existingList.map((it) => it.fileName.toLowerCase())
+      );
+      const existingTitles = new Set(existingList.map((it) => it.title));
+
+      for (const target of catTargets) {
+        const freshItem =
+          existingList.find(
+            (it) => it.id === target.id || it.fileName === target.fileName
+          ) ?? target;
+
+        let copyTitle = `${freshItem.title} (${copyWord})`;
+        if (existingTitles.has(copyTitle)) {
+          let num = 2;
+          while (existingTitles.has(`${freshItem.title} (${copyWord} ${num})`)) {
+            num += 1;
+          }
+          copyTitle = `${freshItem.title} (${copyWord} ${num})`;
+        }
+        existingTitles.add(copyTitle);
+
+        const nextFileName = resolveUniqueNewFileName(
+          copyTitle,
+          freshItem.extension,
+          existingNamesLower
+        );
+        existingNamesLower.add(nextFileName.toLowerCase());
+
+        const nowTs = Date.now();
+        const copyDraft: WorkspaceItem = {
+          id: `${catName}/${nextFileName}`,
+          categoryName: catName,
+          fileName: nextFileName,
+          extension: freshItem.extension,
+          title: copyTitle,
+          status: freshItem.status,
+          body: freshItem.body,
+          rawContent: '',
+          previewText: extractPreviewText(freshItem.body, freshItem.extension),
+          updatedAt: nowTs,
+        };
+
+        const saved = await backend.saveItem(catName, copyDraft);
+        copiedItems.push(saved);
+
+        const srcMarkKey = getItemMarkKey(catName, freshItem.fileName);
+        const dstMarkKey = getItemMarkKey(catName, saved.fileName);
+        if (itemMarksMap[srcMarkKey]) {
+          setItemMarksMap((prev) => {
+            if (!prev[srcMarkKey]) return prev;
+            const next = { ...prev, [dstMarkKey]: prev[srcMarkKey] };
+            kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+            return next;
+          });
+        }
+        if (visualMarksMap[srcMarkKey]) {
+          setVisualMarksMap((prev) => {
+            if (!prev[srcMarkKey]) return prev;
+            const next = { ...prev, [dstMarkKey]: prev[srcMarkKey] };
+            kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+            return next;
+          });
+        }
+
+        const pairList = insertPairsByCat.get(catName) ?? [];
+        pairList.push({
+          afterFileName: freshItem.fileName,
+          newFileName: saved.fileName,
+        });
+        insertPairsByCat.set(catName, pairList);
+      }
+    }
+
+    if (copiedItems.length > 0) {
+      setManualOrderMap((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [catName, pairs] of insertPairsByCat.entries()) {
+          const orderKey = getOrderKey(catName);
+          const currentCatItems =
+            catName === selectedCategory
+              ? items
+              : itemsByCategoryRef.current[catName] ?? [];
+          let baseOrder = next[orderKey] ? [...next[orderKey]] : null;
+          if (!baseOrder) {
+            baseOrder = sortItemsListRef
+              .current(currentCatItems, sortOptionRef.current, catName)
+              .map((it) => it.fileName);
+          }
+          for (const pair of pairs) {
+            baseOrder = baseOrder.filter((fn) => fn !== pair.newFileName);
+            const afterIdx = baseOrder.indexOf(pair.afterFileName);
+            if (afterIdx !== -1) {
+              baseOrder.splice(afterIdx + 1, 0, pair.newFileName);
+            } else {
+              baseOrder.push(pair.newFileName);
+            }
+          }
+          next[orderKey] = baseOrder;
+          changed = true;
+        }
+        if (!changed) return prev;
+        kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      });
+    }
+
+    await refreshWorkspace(backend, selectedCategory ?? copiedItems[0]?.categoryName);
+    if (copiedItems.length === 1) {
+      setSelectedShortcutId(null);
+      setSelectedItemId(copiedItems[0].id);
+      setPanelStatusMsg(`COPIED: ${copiedItems[0].fileName}`);
+    } else if (copiedItems.length > 1) {
+      setPanelStatusMsg(`COPIED: ${copiedItems.length} FILES`);
+    }
+  };
+
+  const handleCopyItemsToCategory = async (
     targets: WorkspaceItem[],
     targetCategory: string
   ) => {
     if (!backend || targets.length === 0 || !targetCategory) return;
     const candidates = targets.filter((t) => t.categoryName !== targetCategory);
     if (candidates.length === 0) return;
+
+    await flushPendingSave();
+
+    const targetExisting = await backend.listItems(targetCategory);
+    const targetFileNames = new Set(targetExisting.map((it) => it.fileName));
+
+    const sourceCategories = Array.from(
+      new Set(candidates.map((t) => t.categoryName))
+    );
+    const sourceItemsMap = new Map<string, WorkspaceItem[]>();
+    for (const srcCat of sourceCategories) {
+      sourceItemsMap.set(srcCat, await backend.listItems(srcCat));
+    }
+
+    const copiedRecords: Array<{
+      sourceCategory: string;
+      oldFileName: string;
+      targetCategory: string;
+      newFileName: string;
+    }> = [];
+
+    for (const target of candidates) {
+      const srcCat = target.categoryName;
+      const freshList = sourceItemsMap.get(srcCat) ?? [];
+      const freshItem =
+        freshList.find(
+          (it) => it.id === target.id || it.fileName === target.fileName
+        ) ?? target;
+
+      let nextFileName = freshItem.fileName;
+      if (targetFileNames.has(nextFileName)) {
+        const dotIdx = nextFileName.lastIndexOf('.');
+        const base = dotIdx > 0 ? nextFileName.slice(0, dotIdx) : nextFileName;
+        const extPart = dotIdx > 0 ? nextFileName.slice(dotIdx) : '';
+        let suffix = 2;
+        while (targetFileNames.has(`${base}_${suffix}${extPart}`)) {
+          suffix += 1;
+        }
+        nextFileName = `${base}_${suffix}${extPart}`;
+      }
+      targetFileNames.add(nextFileName);
+
+      const mediaRefs = new Set(
+        extractMediaReferences(
+          freshItem.body.replace(/\]\(\.\/assets\//g, '](assets/')
+        )
+      );
+      for (const relPath of mediaRefs) {
+        try {
+          const url = await backend.resolveMediaUrl(srcCat, relPath);
+          if (url) {
+            const res = await fetch(url);
+            const blob = await res.blob();
+            await backend.importMediaAssetExact(
+              targetCategory,
+              relPath,
+              blob,
+              blob.type || undefined
+            );
+          }
+        } catch {
+          // Continue copying the note even if an optional media asset cannot be copied
+        }
+      }
+
+      const rawContent =
+        freshItem.rawContent ||
+        serializeFileContent(
+          freshItem.extension,
+          freshItem.title,
+          freshItem.status,
+          freshItem.body,
+          freshItem.updatedAt
+        );
+
+      await backend.importItemRaw(
+        targetCategory,
+        nextFileName,
+        rawContent,
+        freshItem.updatedAt
+      );
+
+      copiedRecords.push({
+        sourceCategory: srcCat,
+        oldFileName: freshItem.fileName,
+        targetCategory,
+        newFileName: nextFileName,
+      });
+    }
+
+    setManualOrderMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rec of copiedRecords) {
+        const dstKey = getOrderKey(rec.targetCategory);
+        if (next[dstKey]) {
+          if (!next[dstKey].includes(rec.newFileName)) {
+            next[dstKey] = [...next[dstKey], rec.newFileName];
+          }
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setItemMarksMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rec of copiedRecords) {
+        const oldKey = getItemMarkKey(rec.sourceCategory, rec.oldFileName);
+        if (next[oldKey]) {
+          const newKey = getItemMarkKey(rec.targetCategory, rec.newFileName);
+          next[newKey] = next[oldKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(ITEM_MARKS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setVisualMarksMap((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const rec of copiedRecords) {
+        const oldKey = getItemMarkKey(rec.sourceCategory, rec.oldFileName);
+        if (next[oldKey]) {
+          const newKey = getItemMarkKey(rec.targetCategory, rec.newFileName);
+          next[newKey] = next[oldKey];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      kvSet(VISUAL_MARKS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    await refreshWorkspace(backend, selectedCategory);
+    setPanelStatusMsg(
+      copiedRecords.length === 1
+        ? `COPIED TO: ${copiedRecords[0].newFileName} -> ${targetCategory}`
+        : `COPIED ${copiedRecords.length} ITEMS -> ${targetCategory}`
+    );
+  };
+
+  const handleCreateShortcutsInCategory = async (
+    targets: WorkspaceItem[],
+    targetCategory: string
+  ) => {
+    if (!backend || targets.length === 0 || !targetCategory) return;
+    const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+    const existingSet = new Set(
+      currentSc.map(
+        (s) => `${s.categoryName}::${s.sourceCategoryName}::${s.sourceFileName}`
+      )
+    );
+
+    const created: ItemShortcut[] = [];
+    for (const item of targets) {
+      if (item.categoryName === targetCategory) continue;
+      const sig = `${targetCategory}::${item.categoryName}::${item.fileName}`;
+      if (existingSet.has(sig)) continue;
+      existingSet.add(sig);
+      created.push({
+        id: `sc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        categoryName: targetCategory,
+        sourceCategoryName: item.categoryName,
+        sourceFileName: item.fileName,
+        createdAt: Date.now(),
+      });
+    }
+
+    if (created.length === 0) return;
+
+    await persistShortcuts([...currentSc, ...created]);
+    setManualOrderMap((prev) => {
+      const dstKey = getOrderKey(targetCategory);
+      if (!prev[dstKey]) return prev;
+      const nextList = [
+        ...prev[dstKey],
+        ...created.map((c) => `@shortcut::${c.id}`),
+      ];
+      const next = { ...prev, [dstKey]: nextList };
+      kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+
+    setPanelStatusMsg(
+      created.length === 1
+        ? `SHORTCUT -> ${targetCategory}`
+        : `${created.length} SHORTCUTS -> ${targetCategory}`
+    );
+  };
+
+  const moveRealItemsToCategoryCore = async (
+    targets: WorkspaceItem[],
+    targetCategory: string
+  ): Promise<
+    Array<{
+      oldId: string;
+      sourceCategory: string;
+      oldFileName: string;
+      targetCategory: string;
+      newFileName: string;
+    }>
+  > => {
+    if (!backend || targets.length === 0 || !targetCategory) return [];
+    const candidates = targets.filter((t) => t.categoryName !== targetCategory);
+    if (candidates.length === 0) return [];
 
     await flushPendingSave();
 
@@ -2595,7 +3463,9 @@ export default function App({ initialWorkspace }: AppProps) {
       targetFileNames.add(nextFileName);
 
       const mediaRefs = new Set(
-        extractMediaReferences(freshItem.body.replace(/\]\(\.\/assets\//g, '](assets/'))
+        extractMediaReferences(
+          freshItem.body.replace(/\]\(\.\/assets\//g, '](assets/')
+        )
       );
       for (const relPath of mediaRefs) {
         try {
@@ -2735,15 +3605,144 @@ export default function App({ initialWorkspace }: AppProps) {
       return next;
     });
 
+    const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+    if (currentSc.length > 0 && movedRecords.length > 0) {
+      let scChanged = false;
+      const updatedSc: ItemShortcut[] = [];
+      for (const s of currentSc) {
+        const matchRec = movedRecords.find(
+          (r) =>
+            r.sourceCategory === s.sourceCategoryName &&
+            r.oldFileName === s.sourceFileName
+        );
+        if (matchRec) {
+          scChanged = true;
+          if (s.categoryName === matchRec.targetCategory) {
+            // Skip self-referencing shortcut after target moved into same category
+            continue;
+          }
+          updatedSc.push({
+            ...s,
+            sourceCategoryName: matchRec.targetCategory,
+            sourceFileName: matchRec.newFileName,
+          });
+        } else {
+          updatedSc.push(s);
+        }
+      }
+      if (scChanged) {
+        await persistShortcuts(updatedSc);
+      }
+    }
+
     const movedOldIds = new Set(movedRecords.map((r) => r.oldId));
     setCheckedItemIds((prev) => prev.filter((id) => !movedOldIds.has(id)));
+    return movedRecords;
+  };
 
-    await refreshWorkspace(backend, selectedCategory);
-    setPanelStatusMsg(
-      movedRecords.length === 1
-        ? `MOVED: ${movedRecords[0].newFileName} -> ${targetCategory}`
-        : `MOVED ${movedRecords.length} ITEMS -> ${targetCategory}`
-    );
+  const handleMoveEntriesToCategory = async (
+    entries: ItemListEntry[],
+    targetCategory: string
+  ) => {
+    if (!backend || entries.length === 0 || !targetCategory) return;
+
+    const shortcutEntries = entries.filter((e) => Boolean(e.shortcut));
+    const realItems = entries
+      .filter((e) => !e.shortcut)
+      .map((e) => e.item);
+
+    const movedRecords =
+      realItems.length > 0
+        ? await moveRealItemsToCategoryCore(realItems, targetCategory)
+        : [];
+
+    let movedShortcutCount = 0;
+    if (shortcutEntries.length > 0) {
+      const currentSc = shortcutsMapRef.current[backend.rootName] ?? [];
+      const movingScIds = new Set(
+        shortcutEntries
+          .filter((e) => e.shortcut!.categoryName !== targetCategory)
+          .map((e) => e.shortcut!.id)
+      );
+
+      if (movingScIds.size > 0) {
+        const existingKeys = new Set(
+          currentSc
+            .filter((s) => !movingScIds.has(s.id))
+            .map(
+              (s) =>
+                `${s.categoryName}::${s.sourceCategoryName}::${s.sourceFileName}`
+            )
+        );
+        const oldCatMap = new Map<string, string>();
+        const nextSc: ItemShortcut[] = [];
+        for (const s of currentSc) {
+          if (!movingScIds.has(s.id)) {
+            nextSc.push(s);
+            continue;
+          }
+          oldCatMap.set(s.id, s.categoryName);
+          const nextSig = `${targetCategory}::${s.sourceCategoryName}::${s.sourceFileName}`;
+          if (
+            s.sourceCategoryName === targetCategory ||
+            existingKeys.has(nextSig)
+          ) {
+            // Destination already holds the real file or an identical shortcut
+            movedShortcutCount += 1;
+            continue;
+          }
+          existingKeys.add(nextSig);
+          nextSc.push({ ...s, categoryName: targetCategory });
+          movedShortcutCount += 1;
+        }
+        await persistShortcuts(nextSc);
+
+        setManualOrderMap((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const [scId, srcCat] of oldCatMap.entries()) {
+            const token = `@shortcut::${scId}`;
+            const srcKey = getOrderKey(srcCat);
+            if (next[srcKey]) {
+              next[srcKey] = next[srcKey].filter((t) => t !== token);
+              changed = true;
+            }
+            if (nextSc.some((s) => s.id === scId)) {
+              const dstKey = getOrderKey(targetCategory);
+              if (next[dstKey] && !next[dstKey].includes(token)) {
+                next[dstKey] = [...next[dstKey], token];
+                changed = true;
+              }
+            }
+          }
+          if (!changed) return prev;
+          kvSet(MANUAL_ORDER_STORAGE_KEY, JSON.stringify(next));
+          return next;
+        });
+
+        const movedKeys = new Set(shortcutEntries.map((e) => e.listKey));
+        setCheckedItemIds((prev) => prev.filter((k) => !movedKeys.has(k)));
+        if (
+          selectedShortcutIdRef.current &&
+          movingScIds.has(selectedShortcutIdRef.current)
+        ) {
+          setSelectedShortcutId(null);
+        }
+      }
+    }
+
+    if (movedRecords.length > 0) {
+      await refreshWorkspace(backend, selectedCategory);
+    }
+
+    const totalMoved = movedRecords.length + movedShortcutCount;
+    if (totalMoved > 0) {
+      setPanelStatusMsg(
+        movedRecords.length === 1 && movedShortcutCount === 0
+          ? `MOVED: ${movedRecords[0].newFileName} -> ${targetCategory}`
+          : `MOVED ${totalMoved} ITEMS -> ${targetCategory}`
+      );
+    }
   };
 
   const handleRenameItemTitle = async (
@@ -3509,6 +4508,7 @@ export default function App({ initialWorkspace }: AppProps) {
       setItems(loadedItems);
       setItemsByCategory((prev) => ({ ...prev, [targetCategory]: loadedItems }));
       setCategoryMedia(loadedMedia);
+      setSelectedShortcutId(null);
       setSelectedItemId(saved.id);
       setViewMode('edit');
       if (newExt === 'md') {
@@ -3624,6 +4624,110 @@ export default function App({ initialWorkspace }: AppProps) {
   );
   sortItemsListRef.current = sortItemsList;
 
+  const sortEntriesList = useCallback(
+    (list: ItemListEntry[], mode: SortOption, categoryName: string | null) => {
+      const rankMap = new Map<string, number>();
+      if (mode === 'manual') {
+        const key = getOrderKey(categoryName);
+        const savedOrder = manualOrderMap[key] ?? [];
+        savedOrder.forEach((token, idx) => rankMap.set(token, idx));
+      }
+
+      return [...list].sort((a, b) => {
+        const aPin =
+          !a.isBrokenShortcut && getItemMark(a.item) === 'pin' ? 0 : 1;
+        const bPin =
+          !b.isBrokenShortcut && getItemMark(b.item) === 'pin' ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+
+        if (mode === 'manual') {
+          const ra = rankMap.get(a.orderToken);
+          const rb = rankMap.get(b.orderToken);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra === undefined && rb !== undefined) return -1;
+          if (ra !== undefined && rb === undefined) return 1;
+          return compareWorkspaceItemsByName(a.item, b.item);
+        }
+        if (mode === 'title_asc') {
+          return compareWorkspaceItemsByName(a.item, b.item);
+        }
+        if (mode === 'title_desc') {
+          return compareWorkspaceItemsByName(b.item, a.item);
+        }
+        if (mode === 'updated_desc') {
+          return (
+            b.item.updatedAt - a.item.updatedAt ||
+            compareWorkspaceItemsByName(a.item, b.item)
+          );
+        }
+        if (mode === 'updated_asc') {
+          return (
+            a.item.updatedAt - b.item.updatedAt ||
+            compareWorkspaceItemsByName(a.item, b.item)
+          );
+        }
+        return (
+          STATUS_RANK[a.item.status] - STATUS_RANK[b.item.status] ||
+          compareWorkspaceItemsByName(a.item, b.item)
+        );
+      });
+    },
+    [getItemMark, getOrderKey, manualOrderMap]
+  );
+
+  const buildCategoryEntries = useCallback(
+    (categoryName: string, realItems: WorkspaceItem[]): ItemListEntry[] => {
+      const result: ItemListEntry[] = realItems.map((item) => ({
+        listKey: item.id,
+        orderToken: item.fileName,
+        item,
+      }));
+      const catShortcuts = activeShortcuts.filter(
+        (s) => s.categoryName === categoryName
+      );
+      for (const sc of catShortcuts) {
+        const srcList = itemsByCategory[sc.sourceCategoryName];
+        const srcCatExists = categories.some(
+          (c) => c.name === sc.sourceCategoryName
+        );
+        const targetItem = srcList?.find(
+          (it) => it.fileName === sc.sourceFileName
+        );
+        if (targetItem) {
+          result.push({
+            listKey: `shortcut::${sc.id}`,
+            orderToken: `@shortcut::${sc.id}`,
+            item: targetItem,
+            shortcut: sc,
+          });
+        } else if (!srcCatExists || srcList !== undefined) {
+          const ext = getExtension(sc.sourceFileName) ?? 'md';
+          const fallbackTitle = stripExtension(sc.sourceFileName) || sc.sourceFileName;
+          result.push({
+            listKey: `shortcut::${sc.id}`,
+            orderToken: `@shortcut::${sc.id}`,
+            item: {
+              id: `${sc.sourceCategoryName}/${sc.sourceFileName}`,
+              categoryName: sc.sourceCategoryName,
+              fileName: sc.sourceFileName,
+              extension: ext,
+              title: fallbackTitle,
+              status: '未着手',
+              body: '',
+              rawContent: '',
+              previewText: '',
+              updatedAt: sc.createdAt,
+            },
+            shortcut: sc,
+            isBrokenShortcut: true,
+          });
+        }
+      }
+      return result;
+    },
+    [activeShortcuts, categories, itemsByCategory]
+  );
+
   const matchCountByCategory = useMemo(() => {
     const q = searchQuery.trim();
     if (!q) return undefined;
@@ -3648,7 +4752,7 @@ export default function App({ initialWorkspace }: AppProps) {
     statusFilter,
   ]);
 
-  const filteredAndSortedItems = useMemo(() => {
+  const filteredAndSortedEntries = useMemo<ItemListEntry[]>(() => {
     const q = searchQuery.trim();
     if (isGlobalSearch) {
       const seenIds = new Set<string>();
@@ -3672,7 +4776,11 @@ export default function App({ initialWorkspace }: AppProps) {
           });
           result.push(...sortItemsList(catMatches, 'manual', cat.name));
         }
-        return result;
+        return result.map((item) => ({
+          listKey: item.id,
+          orderToken: item.fileName,
+          item,
+        }));
       }
 
       const allMatches: WorkspaceItem[] = [];
@@ -3692,18 +4800,32 @@ export default function App({ initialWorkspace }: AppProps) {
           }
         }
       }
-      return sortItemsList(allMatches, sortOption, null);
+      return sortItemsList(allMatches, sortOption, null).map((item) => ({
+        listKey: item.id,
+        orderToken: item.fileName,
+        item,
+      }));
     }
 
-    const filtered = items.filter((item) => {
-      if (statusFilter !== 'すべて' && item.status !== statusFilter) {
+    if (!selectedCategory) return [];
+    const combined = buildCategoryEntries(selectedCategory, items);
+    const filtered = combined.filter((entry) => {
+      if (entry.isBrokenShortcut) {
+        if (statusFilter !== 'すべて') return false;
+        if (!q) return true;
+        return (
+          entry.item.title.toLowerCase().includes(q.toLowerCase()) ||
+          entry.item.fileName.toLowerCase().includes(q.toLowerCase())
+        );
+      }
+      if (statusFilter !== 'すべて' && entry.item.status !== statusFilter) {
         return false;
       }
       if (!q) return true;
-      return itemMatchesSearch(item, q);
+      return itemMatchesSearch(entry.item, q);
     });
 
-    return sortItemsList(filtered, sortOption, selectedCategory);
+    return sortEntriesList(filtered, sortOption, selectedCategory);
   }, [
     isGlobalSearch,
     orderedCategories,
@@ -3714,6 +4836,8 @@ export default function App({ initialWorkspace }: AppProps) {
     sortOption,
     selectedCategory,
     sortItemsList,
+    sortEntriesList,
+    buildCategoryEntries,
   ]);
 
   const prevSearchFilterRef = useRef<{
@@ -3742,132 +4866,190 @@ export default function App({ initialWorkspace }: AppProps) {
       status: statusFilter,
     };
 
+    const isCurrentSelectionVisible = selectedShortcutId
+      ? !isGlobalSearch &&
+        filteredAndSortedEntries.some(
+          (e) => e.shortcut?.id === selectedShortcutId
+        )
+      : Boolean(
+          selectedItemId &&
+            filteredAndSortedEntries.some(
+              (e) => !e.shortcut && e.item.id === selectedItemId
+            )
+        );
+
     if (q.length > 0 || statusFilter !== 'すべて') {
-      const currentCatMatches = sortItemsList(
-        items.filter((it) => {
-          if (statusFilter !== 'すべて' && it.status !== statusFilter) {
-            return false;
+      const currentCatEntries = sortEntriesList(
+        (selectedCategory ? buildCategoryEntries(selectedCategory, items) : []).filter(
+          (entry) => {
+            if (entry.isBrokenShortcut) return false;
+            if (statusFilter !== 'すべて' && entry.item.status !== statusFilter) {
+              return false;
+            }
+            if (!q) return true;
+            return itemMatchesSearch(entry.item, q);
           }
-          if (!q) return true;
-          return itemMatchesSearch(it, q);
-        }),
+        ),
         sortOption,
         selectedCategory
       );
 
       if (
-        selectedItemId &&
-        currentCatMatches.some((it) => it.id === selectedItemId)
+        (selectedShortcutId &&
+          currentCatEntries.some((e) => e.shortcut?.id === selectedShortcutId)) ||
+        (!selectedShortcutId &&
+          selectedItemId &&
+          currentCatEntries.some(
+            (e) => !e.shortcut && e.item.id === selectedItemId
+          ))
       ) {
         return;
       }
 
       if (searchScope === 'category') {
-        setSelectedItemId(currentCatMatches[0]?.id ?? null);
+        const first = currentCatEntries[0];
+        if (first?.shortcut) {
+          setSelectedShortcutId(first.shortcut.id);
+          setSelectedItemId(first.item.id);
+        } else {
+          setSelectedShortcutId(null);
+          setSelectedItemId(first?.item.id ?? null);
+        }
         return;
       }
 
-      if (currentCatMatches.length > 0) {
-        setSelectedItemId(currentCatMatches[0].id);
+      if (currentCatEntries.length > 0) {
+        const first = currentCatEntries[0];
+        if (first.shortcut) {
+          setSelectedShortcutId(first.shortcut.id);
+          setSelectedItemId(first.item.id);
+        } else {
+          setSelectedShortcutId(null);
+          setSelectedItemId(first.item.id);
+        }
         return;
       }
 
-      if (filteredAndSortedItems.length > 0) {
-        void handleSelectItemRef.current(filteredAndSortedItems[0]);
+      if (filteredAndSortedEntries.length > 0) {
+        setSelectedShortcutId(null);
+        void handleSelectItemRef.current(filteredAndSortedEntries[0].item);
       } else {
+        setSelectedShortcutId(null);
         setSelectedItemId(null);
       }
       return;
     }
 
-    if (
-      (!selectedItemId ||
-        !filteredAndSortedItems.some((it) => it.id === selectedItemId)) &&
-      filteredAndSortedItems.length > 0
-    ) {
-      setSelectedItemId(filteredAndSortedItems[0].id);
+    if (!isCurrentSelectionVisible && filteredAndSortedEntries.length > 0) {
+      const firstValid =
+        filteredAndSortedEntries.find((e) => !e.isBrokenShortcut) ??
+        filteredAndSortedEntries[0];
+      if (firstValid.shortcut && !firstValid.isBrokenShortcut) {
+        setSelectedShortcutId(firstValid.shortcut.id);
+        setSelectedItemId(firstValid.item.id);
+      } else if (!firstValid.isBrokenShortcut) {
+        setSelectedShortcutId(null);
+        setSelectedItemId(firstValid.item.id);
+      }
     }
   }, [
     searchQuery,
     searchScope,
     statusFilter,
+    isGlobalSearch,
     items,
     selectedCategory,
     selectedItemId,
+    selectedShortcutId,
     sortOption,
-    sortItemsList,
-    filteredAndSortedItems,
+    sortEntriesList,
+    buildCategoryEntries,
+    filteredAndSortedEntries,
   ]);
 
   const handleToggleCheckItem = useCallback(
-    (itemId: string, shiftKey: boolean) => {
+    (entryKey: string, shiftKey: boolean) => {
       setCheckedItemIds((prev) => {
         if (shiftKey && lastCheckedIdRef.current) {
-          const visibleIds = filteredAndSortedItems.map((it) => it.id);
-          const startIdx = visibleIds.indexOf(lastCheckedIdRef.current);
-          const endIdx = visibleIds.indexOf(itemId);
+          const visibleKeys = filteredAndSortedEntries.map((e) => e.listKey);
+          const startIdx = visibleKeys.indexOf(lastCheckedIdRef.current);
+          const endIdx = visibleKeys.indexOf(entryKey);
           if (startIdx !== -1 && endIdx !== -1) {
             const [lo, hi] =
               startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
-            const rangeIds = visibleIds.slice(lo, hi + 1);
+            const rangeKeys = visibleKeys.slice(lo, hi + 1);
             const merged = new Set(prev);
-            for (const rid of rangeIds) merged.add(rid);
-            lastCheckedIdRef.current = itemId;
+            for (const rk of rangeKeys) merged.add(rk);
+            lastCheckedIdRef.current = entryKey;
             return Array.from(merged);
           }
         }
 
-        lastCheckedIdRef.current = itemId;
-        if (prev.includes(itemId)) {
-          return prev.filter((id) => id !== itemId);
+        lastCheckedIdRef.current = entryKey;
+        if (prev.includes(entryKey)) {
+          return prev.filter((k) => k !== entryKey);
         }
-        return [...prev, itemId];
+        return [...prev, entryKey];
       });
     },
-    [filteredAndSortedItems]
+    [filteredAndSortedEntries]
   );
 
   const handleToggleCheckAll = useCallback(() => {
-    const visibleIds = filteredAndSortedItems.map((it) => it.id);
-    if (visibleIds.length === 0) return;
+    const visibleKeys = filteredAndSortedEntries.map((e) => e.listKey);
+    if (visibleKeys.length === 0) return;
     setCheckedItemIds((prev) => {
       const prevSet = new Set(prev);
-      const allSelected = visibleIds.every((id) => prevSet.has(id));
+      const allSelected = visibleKeys.every((k) => prevSet.has(k));
       if (allSelected) {
-        const visibleSet = new Set(visibleIds);
-        return prev.filter((id) => !visibleSet.has(id));
+        const visibleSet = new Set(visibleKeys);
+        return prev.filter((k) => !visibleSet.has(k));
       }
       const merged = new Set(prev);
-      for (const id of visibleIds) merged.add(id);
+      for (const k of visibleKeys) merged.add(k);
       return Array.from(merged);
     });
-  }, [filteredAndSortedItems]);
+  }, [filteredAndSortedEntries]);
 
   const handleMoveItems = useCallback(
     (direction: MoveDirection) => {
-      if (!selectedCategory || items.length <= 1) return;
+      if (!selectedCategory) return;
+      const allCatEntries = buildCategoryEntries(selectedCategory, items);
+      if (allCatEntries.length <= 1) return;
 
-      const visibleIds = filteredAndSortedItems.map((it) => it.id);
-      const visibleSet = new Set(visibleIds);
-      const checkedVisible = checkedItemIds.filter((id) => visibleSet.has(id));
-      const targetIds =
+      const visibleKeys = filteredAndSortedEntries.map((e) => e.listKey);
+      const visibleSet = new Set(visibleKeys);
+      const checkedVisible = checkedItemIds.filter((k) => visibleSet.has(k));
+      const activeKey = selectedShortcutId
+        ? `shortcut::${selectedShortcutId}`
+        : selectedItemId;
+      const targetKeys =
         checkedVisible.length > 0
           ? checkedVisible
-          : selectedItemId && visibleSet.has(selectedItemId)
-          ? [selectedItemId]
+          : activeKey && visibleSet.has(activeKey)
+          ? [activeKey]
           : [];
 
-      if (targetIds.length === 0) return;
-      const targetSet = new Set(targetIds);
+      if (targetKeys.length === 0) return;
+      const targetSet = new Set(targetKeys);
 
-      const fullOrdered = sortItemsList(items, sortOption, selectedCategory);
-      const visibleOrdered = fullOrdered.filter((it) => visibleSet.has(it.id));
+      const fullOrdered = sortEntriesList(
+        allCatEntries,
+        sortOption,
+        selectedCategory
+      );
+      const visibleOrdered = fullOrdered.filter((e) =>
+        visibleSet.has(e.listKey)
+      );
 
-      const applyGroupMove = (group: WorkspaceItem[]) => {
+      const applyGroupMove = (group: ItemListEntry[]) => {
         const next = [...group];
         if (direction === 'up') {
           for (let i = 1; i < next.length; i++) {
-            if (targetSet.has(next[i].id) && !targetSet.has(next[i - 1].id)) {
+            if (
+              targetSet.has(next[i].listKey) &&
+              !targetSet.has(next[i - 1].listKey)
+            ) {
               const tmp = next[i - 1];
               next[i - 1] = next[i];
               next[i] = tmp;
@@ -3875,29 +5057,32 @@ export default function App({ initialWorkspace }: AppProps) {
           }
         } else if (direction === 'down') {
           for (let i = next.length - 2; i >= 0; i--) {
-            if (targetSet.has(next[i].id) && !targetSet.has(next[i + 1].id)) {
+            if (
+              targetSet.has(next[i].listKey) &&
+              !targetSet.has(next[i + 1].listKey)
+            ) {
               const tmp = next[i + 1];
               next[i + 1] = next[i];
               next[i] = tmp;
             }
           }
         } else if (direction === 'top') {
-          const picked = next.filter((it) => targetSet.has(it.id));
-          const rest = next.filter((it) => !targetSet.has(it.id));
+          const picked = next.filter((e) => targetSet.has(e.listKey));
+          const rest = next.filter((e) => !targetSet.has(e.listKey));
           return [...picked, ...rest];
         } else {
-          const picked = next.filter((it) => targetSet.has(it.id));
-          const rest = next.filter((it) => !targetSet.has(it.id));
+          const picked = next.filter((e) => targetSet.has(e.listKey));
+          const rest = next.filter((e) => !targetSet.has(e.listKey));
           return [...rest, ...picked];
         }
         return next;
       };
 
       const pinnedVisible = visibleOrdered.filter(
-        (it) => getItemMark(it) === 'pin'
+        (e) => !e.isBrokenShortcut && getItemMark(e.item) === 'pin'
       );
       const unpinnedVisible = visibleOrdered.filter(
-        (it) => getItemMark(it) !== 'pin'
+        (e) => e.isBrokenShortcut || getItemMark(e.item) !== 'pin'
       );
       const nextVisible = [
         ...applyGroupMove(pinnedVisible),
@@ -3905,13 +5090,13 @@ export default function App({ initialWorkspace }: AppProps) {
       ];
 
       let vIdx = 0;
-      const mergedFull = fullOrdered.map((it) =>
-        visibleSet.has(it.id) ? nextVisible[vIdx++] : it
+      const mergedFull = fullOrdered.map((e) =>
+        visibleSet.has(e.listKey) ? nextVisible[vIdx++] : e
       );
 
       updateCategoryManualOrder(
         selectedCategory,
-        mergedFull.map((it) => it.fileName)
+        mergedFull.map((e) => e.orderToken)
       );
       if (sortOption !== 'manual') {
         handleChangeSort('manual');
@@ -3920,11 +5105,13 @@ export default function App({ initialWorkspace }: AppProps) {
     },
     [
       selectedCategory,
+      buildCategoryEntries,
       items,
-      filteredAndSortedItems,
+      filteredAndSortedEntries,
       checkedItemIds,
       selectedItemId,
-      sortItemsList,
+      selectedShortcutId,
+      sortEntriesList,
       sortOption,
       getItemMark,
       handleChangeSort,
@@ -4373,12 +5560,16 @@ export default function App({ initialWorkspace }: AppProps) {
             importDroppedToCategory(categoryName, payload)
           }
           itemsByCategory={itemsByCategory}
+          shortcuts={activeShortcuts}
           selectedItemId={selectedItemId}
+          selectedShortcutId={selectedShortcutId}
           sortItemsList={sortItemsList}
+          sortEntriesList={sortEntriesList}
           sortOption={sortOption}
           settings={settings}
           getItemMark={getItemMark}
           onSelectItemFromTree={handleSelectItemFromTree}
+          onSelectShortcutFromTree={handleSelectShortcutFromTree}
           searchQuery={searchQuery}
           searchScope={searchScope}
           matchCountByCategory={matchCountByCategory}
@@ -4398,21 +5589,28 @@ export default function App({ initialWorkspace }: AppProps) {
           dict={dict}
           categoryName={selectedCategory}
           categories={orderedCategories}
-          items={filteredAndSortedItems}
+          entries={filteredAndSortedEntries}
+          existingShortcuts={activeShortcuts}
           selectedItemId={selectedItemId}
-          checkedItemIds={checkedItemIds}
+          selectedShortcutId={selectedShortcutId}
+          checkedEntryKeys={checkedItemIds}
           statusFilter={statusFilter}
           sortOption={sortOption}
           searchQuery={searchQuery}
           isGlobalSearch={isGlobalSearch}
           isLoading={isWorkspaceLoading || isCategoryLoading}
           onSelectItem={handleSelectItem}
+          onSelectShortcut={handleSelectShortcut}
+          onJumpToShortcutSource={handleJumpToShortcutSource}
           onToggleCheckItem={handleToggleCheckItem}
           onToggleCheckAll={handleToggleCheckAll}
           onClearCheckedItems={() => setCheckedItemIds([])}
           onMoveItems={handleMoveItems}
-          onMoveItemsToCategory={handleMoveItemsToCategory}
-          onDeleteItems={handleDeleteItems}
+          onCopyItems={handleCopyItems}
+          onCopyItemsToCategory={handleCopyItemsToCategory}
+          onMoveEntriesToCategory={handleMoveEntriesToCategory}
+          onCreateShortcutsInCategory={handleCreateShortcutsInCategory}
+          onDeleteEntries={handleDeleteEntries}
           onRenameItemTitle={handleRenameItemTitle}
           onChangeStatusFilter={setStatusFilter}
           onChangeSort={handleChangeSort}

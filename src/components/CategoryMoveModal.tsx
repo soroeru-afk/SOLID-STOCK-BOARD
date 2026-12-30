@@ -20,6 +20,7 @@ export interface CategoryMoveRowMeta {
   disabled: boolean;
   isCurrent?: boolean;
   hasCollision?: boolean;
+  customBadge?: string;
   showItemCount?: boolean;
 }
 
@@ -38,6 +39,8 @@ interface CategoryMoveModalProps {
   sourceCount: number;
   sourceSummary: string;
   targetLabel: string;
+  confirmLabel?: string;
+  confirmBusyLabel?: string;
   categories: CategoryEntry[];
   busy: boolean;
   error: string | null;
@@ -62,6 +65,8 @@ export const CategoryMoveModal: React.FC<CategoryMoveModalProps> = ({
   sourceCount,
   sourceSummary,
   targetLabel,
+  confirmLabel,
+  confirmBusyLabel,
   categories,
   busy,
   error,
@@ -235,6 +240,11 @@ export const CategoryMoveModal: React.FC<CategoryMoveModalProps> = ({
                   {dict.moveCategoryCurrentBadge}
                 </span>
               )}
+              {meta.customBadge && (
+                <span className="border border-[var(--border-main)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+                  {meta.customBadge}
+                </span>
+              )}
               {meta.hasCollision && (
                 <span className="border border-[#DC2626]/50 px-1 py-0.5 text-[9px] text-[#DC2626]">
                   {dict.moveCategoryCollisionBadge}
@@ -391,7 +401,9 @@ export const CategoryMoveModal: React.FC<CategoryMoveModalProps> = ({
               onClick={handleConfirmMove}
               className="border border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--btn-accent-text)] transition-colors hover:bg-[var(--btn-accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
             >
-              {busy ? dict.movingConfirmBtn : dict.moveConfirmBtn}
+              {busy
+                ? confirmBusyLabel ?? dict.movingConfirmBtn
+                : confirmLabel ?? dict.moveConfirmBtn}
             </button>
           </div>
         </div>

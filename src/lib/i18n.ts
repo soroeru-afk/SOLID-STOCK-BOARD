@@ -127,6 +127,29 @@ export interface UiDictionary {
   moveSelectedTargetPrefix: string;
   moveSelectPrompt: string;
   noOtherCategories: string;
+  copyItemTitle: string;
+  copySelectedBtn: string;
+  copySelectedTitle: string;
+  copyToCategoryBtn: string;
+  copyToCategoryTitle: string;
+  copyItemModalTitle: string;
+  copyTargetCategoryLabel: string;
+  copyConfirmBtn: string;
+  copyingConfirmBtn: string;
+  createShortcutBtn: string;
+  createShortcutTitle: string;
+  shortcutModalTitle: string;
+  shortcutTargetCategoryLabel: string;
+  shortcutConfirmBtn: string;
+  creatingShortcutConfirmBtn: string;
+  shortcutBadge: string;
+  shortcutAlreadyExistsBadge: string;
+  shortcutBrokenTitle: string;
+  shortcutBrokenDesc: string;
+  jumpToShortcutSourceTitle: string;
+  deleteShortcutTitle: string;
+  moveShortcutModalTitle: string;
+  noShortcutTargetCategories: string;
   selectedCountSuffix: string;
   activeOpenLabel: string;
   filterAll: string;
@@ -575,6 +598,29 @@ const JA: UiDictionary = {
   moveSelectedTargetPrefix: '移動先',
   moveSelectPrompt: '移動先を選択してください',
   noOtherCategories: '移動先の他カテゴリがありません',
+  copyItemTitle: 'このカテゴリ内でメモを複製',
+  copySelectedBtn: 'COPY',
+  copySelectedTitle: '選択したメモを現在のカテゴリ内で複製',
+  copyToCategoryBtn: 'COPY→',
+  copyToCategoryTitle: '選択したメモを別カテゴリへコピー移動（元ファイルも保持）',
+  copyItemModalTitle: 'コピー移動先のカテゴリを選択',
+  copyTargetCategoryLabel: 'コピー先のカテゴリ',
+  copyConfirmBtn: 'コピー移動',
+  copyingConfirmBtn: 'コピー中...',
+  createShortcutBtn: 'LINK',
+  createShortcutTitle: '別カテゴリにこのメモのショートカットを作成',
+  shortcutModalTitle: 'ショートカットの作成先を選択',
+  shortcutTargetCategoryLabel: 'ショートカットの作成先カテゴリ',
+  shortcutConfirmBtn: '作成',
+  creatingShortcutConfirmBtn: '作成中...',
+  shortcutBadge: 'SHORTCUT',
+  shortcutAlreadyExistsBadge: '作成済',
+  shortcutBrokenTitle: '参照元ファイルが見つかりません',
+  shortcutBrokenDesc: '元のファイルが削除または移動された可能性があります。',
+  jumpToShortcutSourceTitle: '元のファイルのカテゴリへ移動',
+  deleteShortcutTitle: 'ショートカットを削除（元ファイルは削除されません）',
+  moveShortcutModalTitle: 'ショートカットの移動先を選択',
+  noShortcutTargetCategories: 'ショートカットを作成できる他カテゴリがありません',
   selectedCountSuffix: '件選択中',
   activeOpenLabel: '表示中',
   filterAll: 'すべて',
@@ -1020,6 +1066,29 @@ const EN: UiDictionary = {
   moveSelectedTargetPrefix: 'Target',
   moveSelectPrompt: 'Select a destination',
   noOtherCategories: 'No other categories available',
+  copyItemTitle: 'Duplicate note in this category',
+  copySelectedBtn: 'COPY',
+  copySelectedTitle: 'Duplicate selected note(s) in current category',
+  copyToCategoryBtn: 'COPY→',
+  copyToCategoryTitle: 'Copy selected note(s) to another category (keeps original)',
+  copyItemModalTitle: 'Select Copy Destination Category',
+  copyTargetCategoryLabel: 'Copy to Category',
+  copyConfirmBtn: 'COPY TO',
+  copyingConfirmBtn: 'COPYING...',
+  createShortcutBtn: 'LINK',
+  createShortcutTitle: 'Create shortcut to note(s) in another category',
+  shortcutModalTitle: 'Select Shortcut Destination',
+  shortcutTargetCategoryLabel: 'Create Shortcut In',
+  shortcutConfirmBtn: 'CREATE',
+  creatingShortcutConfirmBtn: 'CREATING...',
+  shortcutBadge: 'SHORTCUT',
+  shortcutAlreadyExistsBadge: 'EXISTS',
+  shortcutBrokenTitle: 'Source note not found',
+  shortcutBrokenDesc: 'The original file may have been moved or deleted externally.',
+  jumpToShortcutSourceTitle: 'Open original file in its category',
+  deleteShortcutTitle: 'Remove shortcut (original file is kept)',
+  moveShortcutModalTitle: 'Select Shortcut Move Destination',
+  noShortcutTargetCategories: 'No other categories available for shortcut',
   selectedCountSuffix: ' selected',
   activeOpenLabel: 'OPEN',
   filterAll: 'ALL',

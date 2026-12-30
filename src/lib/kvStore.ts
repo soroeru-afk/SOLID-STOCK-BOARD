@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   VIRTUAL_CLEARED: 'solid-stock-virtual-cleared-v1',
   PRINT_SETTINGS: 'solid-stock-print-settings-v1',
   SORT_OPTION: 'solid-stock-board-sort-option-v1',
+  ITEM_SHORTCUTS: 'solid-stock-item-shortcuts-v1',
 } as const;
 
 const MIGRATION_SOURCES: Array<{
@@ -72,6 +73,10 @@ const MIGRATION_SOURCES: Array<{
   },
   {
     canonicalKey: STORAGE_KEYS.SORT_OPTION,
+    legacyKeys: [],
+  },
+  {
+    canonicalKey: STORAGE_KEYS.ITEM_SHORTCUTS,
     legacyKeys: [],
   },
 ];

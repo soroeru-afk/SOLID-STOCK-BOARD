@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronsDown,
   ChevronsUp,
+  FileSymlink,
   FileText,
   Folder,
   FolderInput,
@@ -23,6 +24,8 @@ import {
 import {
   CategoryEntry,
   EditorSettings,
+  ItemListEntry,
+  ItemShortcut,
   MarkId,
   MoveDirection,
   SortOption,
@@ -93,12 +96,19 @@ interface CategoryPaneProps {
     payload: DroppedPayload
   ) => Promise<void>;
   itemsByCategory: Record<string, WorkspaceItem[]>;
+  shortcuts?: ItemShortcut[];
   selectedItemId: string | null;
+  selectedShortcutId?: string | null;
   sortItemsList: (
     list: WorkspaceItem[],
     mode: SortOption,
     categoryName: string | null
   ) => WorkspaceItem[];
+  sortEntriesList?: (
+    entries: ItemListEntry[],
+    mode: SortOption,
+    listKey: string | null
+  ) => ItemListEntry[];
   sortOption: SortOption;
   settings: Pick<
     EditorSettings,
@@ -115,6 +125,10 @@ interface CategoryPaneProps {
   onSelectItemFromTree: (
     categoryName: string,
     item: WorkspaceItem
+  ) => Promise<void>;
+  onSelectShortcutFromTree?: (
+    shortcut: ItemShortcut,
+    targetItem: WorkspaceItem
   ) => Promise<void>;
   searchQuery?: string;
   searchScope?: 'all' | 'category';
@@ -165,12 +179,16 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   onDeleteCategories,
   onImportDroppedToCategory,
   itemsByCategory,
+  shortcuts = [],
   selectedItemId,
+  selectedShortcutId = null,
   sortItemsList,
+  sortEntriesList,
   sortOption,
   settings,
   getItemMark,
   onSelectItemFromTree,
+  onSelectShortcutFromTree,
   searchQuery = '',
   matchCountByCategory,
   disabled = false,
@@ -218,6 +236,15 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
   const categoryFontSize = settings.categoryFontSize ?? 13;
   const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
   const hasSearchQuery = searchQuery.trim().length > 0;
+
+  const shortcutsByCategory = useMemo(() => {
+    const map: Record<string, ItemShortcut[]> = {};
+    for (const sc of shortcuts) {
+      if (!map[sc.categoryName]) map[sc.categoryName] = [];
+      map[sc.categoryName].push(sc);
+    }
+    return map;
+  }, [shortcuts]);
 
   const { rootNodes, hasAnySubcategory, parentCategoryNames } = useMemo(() => {
     const nodeMap = new Map<string, CategoryTreeNode>();
@@ -529,12 +556,39 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
     const childSiblingsHaveChildren = node.children.some(
       (c) => c.children.length > 0
     );
-    const sortedTreeItems =
-      isExpanded && catViewMode === 'tree'
-        ? sortItemsList(itemsByCategory[cat.name] ?? [], sortOption, cat.name)
-        : [];
+    const catShortcuts = shortcutsByCategory[cat.name] ?? [];
+    const totalCatCount = cat.itemCount + catShortcuts.length;
+    const sortedTreeEntries: ItemListEntry[] = (() => {
+      if (!isExpanded || catViewMode !== 'tree') return [];
+      const rawItems = itemsByCategory[cat.name] ?? [];
+      if (sortEntriesList) {
+        const rawEntries: ItemListEntry[] = rawItems.map((item) => ({
+          listKey: item.id,
+          orderToken: item.fileName,
+          item,
+        }));
+        for (const sc of catShortcuts) {
+          const targetItem = (itemsByCategory[sc.sourceCategoryName] ?? []).find(
+            (it) => it.fileName === sc.sourceFileName
+          );
+          if (!targetItem) continue;
+          rawEntries.push({
+            listKey: `shortcut::${sc.id}`,
+            orderToken: `@shortcut::${sc.id}`,
+            item: targetItem,
+            shortcut: sc,
+          });
+        }
+        return sortEntriesList(rawEntries, sortOption, cat.name);
+      }
+      return sortItemsList(rawItems, sortOption, cat.name).map((item) => ({
+        listKey: item.id,
+        orderToken: item.fileName,
+        item,
+      }));
+    })();
     const hasTreeContentBelow =
-      catViewMode === 'tree' && (sortedTreeItems.length > 0 || !hasChildren);
+      catViewMode === 'tree' && (sortedTreeEntries.length > 0 || !hasChildren);
 
     const getActiveDragRoots = (dragged: string): string[] => {
       if (checkedSet.has(dragged) && checkedVisibleCategories.length > 0) {
@@ -910,8 +964,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                     }`}
                   >
                     {matchCount !== null
-                      ? `${matchCount}/${cat.itemCount}`
-                      : cat.itemCount}
+                      ? `${matchCount}/${totalCatCount}`
+                      : totalCatCount}
                   </span>
                 );
               })()}
@@ -1085,7 +1139,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
             {isExpanded &&
               catViewMode === 'tree' &&
               (() => {
-                if (sortedTreeItems.length === 0) {
+                if (sortedTreeEntries.length === 0) {
                   if (hasChildren) return null;
                   return (
                     <li className="relative pl-3.5 pt-0.5">
@@ -1103,9 +1157,12 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                     </li>
                   );
                 }
-                return sortedTreeItems.map((item, itemIdx) => {
-                  const isLastItem = itemIdx === sortedTreeItems.length - 1;
-                  const itemActive = item.id === selectedItemId;
+                return sortedTreeEntries.map((entry, entryIdx) => {
+                  const { item, shortcut } = entry;
+                  const isLastItem = entryIdx === sortedTreeEntries.length - 1;
+                  const itemActive = shortcut
+                    ? selectedShortcutId === shortcut.id
+                    : !selectedShortcutId && item.id === selectedItemId;
                   const itemMark = getItemMark(item);
                   const markStyle = itemMark
                     ? resolveMarkStyle(itemMark, settings)
@@ -1114,7 +1171,7 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                   const isMatch =
                     !applyTreeSearch || itemMatchesSearch(item, searchQuery);
                   return (
-                    <li key={item.id} className="relative pl-3.5 pt-0.5">
+                    <li key={entry.listKey} className="relative pl-3.5 pt-0.5">
                       {!isLastItem && (
                         <span
                           aria-hidden="true"
@@ -1135,8 +1192,18 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                         <button
                           type="button"
                           disabled={disabled || selectMode}
-                          onClick={() => void onSelectItemFromTree(cat.name, item)}
-                          title={item.title}
+                          onClick={() => {
+                            if (shortcut && onSelectShortcutFromTree) {
+                              void onSelectShortcutFromTree(shortcut, item);
+                            } else {
+                              void onSelectItemFromTree(cat.name, item);
+                            }
+                          }}
+                          title={
+                            shortcut
+                              ? `${item.title} (${dict.shortcutBadge} ← ${formatCategoryBreadcrumb(shortcut.sourceCategoryName)})`
+                              : item.title
+                          }
                           className={`flex w-full items-center gap-1.5 border px-1.5 py-1 text-left transition-colors disabled:cursor-default disabled:opacity-60 ${
                             itemActive
                               ? 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
@@ -1145,13 +1212,23 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                               : 'border-transparent text-[var(--text-muted)] opacity-45 hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          <FileText
-                            className={`h-3 w-3 shrink-0 ${
-                              itemActive
-                                ? 'text-[var(--accent)]'
-                                : 'text-[var(--text-muted)]'
-                            }`}
-                          />
+                          {shortcut ? (
+                            <FileSymlink
+                              className={`h-3 w-3 shrink-0 ${
+                                itemActive
+                                  ? 'text-[var(--accent)]'
+                                  : 'text-[var(--text-secondary)]'
+                              }`}
+                            />
+                          ) : (
+                            <FileText
+                              className={`h-3 w-3 shrink-0 ${
+                                itemActive
+                                  ? 'text-[var(--accent)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            />
+                          )}
                           {itemMark && markStyle && (
                             <span
                               title={getMarkLabel(itemMark, settings.lang)}
@@ -1703,6 +1780,9 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           ? matchCountByCategory[cat.name] ?? 0
                           : null;
                       const label = formatCategoryDisplayOption(cat.name);
+                      const totalCount =
+                        cat.itemCount +
+                        (shortcutsByCategory[cat.name]?.length ?? 0);
                       return (
                         <option
                           key={cat.name}
@@ -1710,8 +1790,8 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                           className="bg-[var(--bg-panel)] text-[var(--text-primary)]"
                         >
                           {matchCount !== null
-                            ? `${label} (${matchCount}/${cat.itemCount})`
-                            : `${label} (${cat.itemCount})`}
+                            ? `${label} (${matchCount}/${totalCount})`
+                            : `${label} (${totalCount})`}
                         </option>
                       );
                     })}
@@ -1804,9 +1884,15 @@ export const CategoryPane: React.FC<CategoryPaneProps> = ({
                             }`}
                           >
                             (
-                            {hasSearchQuery && matchCountByCategory
-                              ? `${matchCountByCategory[activeCat.name] ?? 0}/${activeCat.itemCount}`
-                              : activeCat.itemCount}
+                            {(() => {
+                              const totalActiveCount =
+                                activeCat.itemCount +
+                                (shortcutsByCategory[activeCat.name]?.length ??
+                                  0);
+                              return hasSearchQuery && matchCountByCategory
+                                ? `${matchCountByCategory[activeCat.name] ?? 0}/${totalActiveCount}`
+                                : totalActiveCount;
+                            })()}
                             )
                           </span>
                         </div>

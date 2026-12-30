@@ -1,5 +1,6 @@
 import {
   CategoryEntry,
+  ItemShortcut,
   MediaAsset,
   WorkspaceBackend,
   WorkspaceItem,
@@ -359,6 +360,68 @@ export function createFsaBackend(rootHandle: FsaDirectoryHandle): WorkspaceBacke
             version: 1,
             updatedAt: Date.now(),
             categoryOrder: orderedNames,
+          };
+          const handle = await rootHandle.getFileHandle(WORKSPACE_META_FILE, {
+            create: true,
+          });
+          const writable = await handle.createWritable();
+          await writable.write(JSON.stringify(payload, null, 2));
+          await writable.close();
+        } catch {
+          // Ignore write failures if permission is read-only or unavailable
+        }
+      });
+    },
+
+    async readShortcuts(): Promise<ItemShortcut[] | null> {
+      return enqueueMetaOp(async () => {
+        try {
+          const handle = await rootHandle.getFileHandle(WORKSPACE_META_FILE, {
+            create: false,
+          });
+          const file = await handle.getFile();
+          const raw = await file.text();
+          const parsed = JSON.parse(raw) as { shortcuts?: unknown };
+          if (parsed && Array.isArray(parsed.shortcuts)) {
+            return parsed.shortcuts.filter(
+              (s): s is ItemShortcut =>
+                Boolean(s) &&
+                typeof s === 'object' &&
+                typeof (s as ItemShortcut).id === 'string' &&
+                typeof (s as ItemShortcut).categoryName === 'string' &&
+                typeof (s as ItemShortcut).sourceCategoryName === 'string' &&
+                typeof (s as ItemShortcut).sourceFileName === 'string'
+            );
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      });
+    },
+
+    async writeShortcuts(shortcuts: ItemShortcut[]): Promise<void> {
+      return enqueueMetaOp(async () => {
+        try {
+          let existingObj: Record<string, unknown> = {};
+          try {
+            const readHandle = await rootHandle.getFileHandle(
+              WORKSPACE_META_FILE,
+              { create: false }
+            );
+            const file = await readHandle.getFile();
+            const parsed = JSON.parse(await file.text());
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              existingObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // No existing meta file yet
+          }
+          const payload = {
+            ...existingObj,
+            version: 1,
+            updatedAt: Date.now(),
+            shortcuts,
           };
           const handle = await rootHandle.getFileHandle(WORKSPACE_META_FILE, {
             create: true,

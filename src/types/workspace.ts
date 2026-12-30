@@ -102,12 +102,30 @@ export interface MediaAsset {
   size: number;
 }
 
+export interface ItemShortcut {
+  id: string;
+  categoryName: string;
+  sourceCategoryName: string;
+  sourceFileName: string;
+  createdAt: number;
+}
+
+export interface ItemListEntry {
+  listKey: string;
+  orderToken: string;
+  item: WorkspaceItem;
+  shortcut?: ItemShortcut;
+  isBrokenShortcut?: boolean;
+}
+
 export interface WorkspaceBackend {
   mode: 'fsa' | 'virtual';
   rootName: string;
   listCategories: () => Promise<CategoryEntry[]>;
   readCategoryOrder?: () => Promise<string[] | null>;
   writeCategoryOrder?: (orderedNames: string[]) => Promise<void>;
+  readShortcuts?: () => Promise<ItemShortcut[] | null>;
+  writeShortcuts?: (shortcuts: ItemShortcut[]) => Promise<void>;
   createCategory: (name: string) => Promise<void>;
   renameCategory: (oldName: string, newName: string) => Promise<string>;
   deleteCategory: (name: string) => Promise<void>;

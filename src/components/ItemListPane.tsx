@@ -7,6 +7,10 @@ import {
   Check,
   ChevronsDown,
   ChevronsUp,
+  Copy,
+  CopyPlus,
+  ExternalLink,
+  FileSymlink,
   FileText,
   Folder,
   FolderInput,
@@ -18,6 +22,8 @@ import {
 import {
   CategoryEntry,
   EditorSettings,
+  ItemListEntry,
+  ItemShortcut,
   ItemStatus,
   MarkId,
   MoveDirection,
@@ -35,32 +41,55 @@ import {
   buildSearchSnippet,
   renderHighlightedText,
 } from '../lib/searchHighlight';
-import { formatCategoryBreadcrumb } from '../lib/categoryPath';
-import { CategoryMoveModal } from './CategoryMoveModal';
+import {
+  formatCategoryBreadcrumb,
+  getCategoryLeafName,
+} from '../lib/categoryPath';
+import { CategoryMoveModal, CategoryMoveRowMeta } from './CategoryMoveModal';
+
+type CategoryActionModalMode = 'move' | 'copy_move' | 'shortcut';
+
+interface CategoryActionModalState {
+  mode: CategoryActionModalMode;
+  entries: ItemListEntry[];
+}
 
 interface ItemListPaneProps {
   width: number;
   dict: UiDictionary;
   categoryName: string | null;
   categories: CategoryEntry[];
-  items: WorkspaceItem[];
+  entries: ItemListEntry[];
+  existingShortcuts: ItemShortcut[];
   selectedItemId: string | null;
-  checkedItemIds: string[];
+  selectedShortcutId: string | null;
+  checkedEntryKeys: string[];
   statusFilter: ItemStatus | 'すべて';
   sortOption: SortOption;
   searchQuery: string;
   isGlobalSearch?: boolean;
   isLoading?: boolean;
   onSelectItem: (item: WorkspaceItem) => void;
-  onToggleCheckItem: (itemId: string, shiftKey: boolean) => void;
+  onSelectShortcut: (shortcut: ItemShortcut, targetItem: WorkspaceItem) => void;
+  onJumpToShortcutSource: (shortcut: ItemShortcut) => void;
+  onToggleCheckItem: (entryKey: string, shiftKey: boolean) => void;
   onToggleCheckAll: () => void;
   onClearCheckedItems: () => void;
   onMoveItems: (direction: MoveDirection) => void;
-  onMoveItemsToCategory: (
+  onCopyItems: (items: WorkspaceItem[]) => Promise<void>;
+  onCopyItemsToCategory: (
     items: WorkspaceItem[],
     targetCategory: string
   ) => Promise<void>;
-  onDeleteItems: (items: WorkspaceItem[]) => Promise<void>;
+  onMoveEntriesToCategory: (
+    entries: ItemListEntry[],
+    targetCategory: string
+  ) => Promise<void>;
+  onCreateShortcutsInCategory: (
+    items: WorkspaceItem[],
+    targetCategory: string
+  ) => Promise<void>;
+  onDeleteEntries: (entries: ItemListEntry[]) => Promise<void>;
   onRenameItemTitle: (item: WorkspaceItem, newTitle: string) => Promise<void>;
   onChangeStatusFilter: (status: ItemStatus | 'すべて') => void;
   onChangeSort: (sort: SortOption) => void;
@@ -113,26 +142,46 @@ function hasFileTransfer(e: React.DragEvent): boolean {
   return Array.from(e.dataTransfer.types || []).includes('Files');
 }
 
+function extractUniqueValidItems(entries: ItemListEntry[]): WorkspaceItem[] {
+  const list: WorkspaceItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.isBrokenShortcut) continue;
+    if (!seen.has(entry.item.id)) {
+      seen.add(entry.item.id);
+      list.push(entry.item);
+    }
+  }
+  return list;
+}
+
 export const ItemListPane: React.FC<ItemListPaneProps> = ({
   width,
   dict,
   categoryName,
   categories,
-  items,
+  entries,
+  existingShortcuts,
   selectedItemId,
-  checkedItemIds,
+  selectedShortcutId,
+  checkedEntryKeys,
   statusFilter,
   sortOption,
   searchQuery,
   isGlobalSearch = false,
   isLoading = false,
   onSelectItem,
+  onSelectShortcut,
+  onJumpToShortcutSource,
   onToggleCheckItem,
   onToggleCheckAll,
   onClearCheckedItems,
   onMoveItems,
-  onMoveItemsToCategory,
-  onDeleteItems,
+  onCopyItems,
+  onCopyItemsToCategory,
+  onMoveEntriesToCategory,
+  onCreateShortcutsInCategory,
+  onDeleteEntries,
   onRenameItemTitle,
   onChangeStatusFilter,
   onChangeSort,
@@ -145,17 +194,18 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
 }) => {
   const [selectMode, setSelectMode] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingEntryKey, setEditingEntryKey] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
-  const [markMenuItemId, setMarkMenuItemId] = useState<string | null>(null);
+  const [markMenuEntryKey, setMarkMenuEntryKey] = useState<string | null>(null);
   const [batchMarkMenuOpen, setBatchMarkMenuOpen] = useState(false);
-  const [moveModalItems, setMoveModalItems] = useState<WorkspaceItem[] | null>(
-    null
-  );
-  const [moveModalError, setMoveModalError] = useState<string | null>(null);
-  const [movingToCategory, setMovingToCategory] = useState(false);
+  const [categoryActionModal, setCategoryActionModal] =
+    useState<CategoryActionModalState | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
+
   const dragCounterRef = useRef(0);
   const markPopoverRef = useRef<HTMLDivElement | null>(null);
   const batchMarkPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -168,7 +218,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   const itemTitleFontSize = settings.itemTitleFontSize ?? 13;
   const trimmedSearchQuery = searchQuery.trim();
   const searchContextKey = `${isGlobalSearch ? 'global' : `cat:${categoryName ?? 'none'}`}::${trimmedSearchQuery}::${statusFilter}`;
-  const listRenderKey = `${searchContextKey}::${categoryName ?? 'none'}::${items.length}`;
+  const listRenderKey = `${searchContextKey}::${categoryName ?? 'none'}::${entries.length}`;
 
   useLayoutEffect(() => {
     const el = listScrollRef.current;
@@ -206,28 +256,28 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
   }, [listRenderKey, searchContextKey, isGlobalSearch, categoryName]);
 
   useEffect(() => {
-    setConfirmDeleteId(null);
+    setConfirmDeleteKey(null);
     setConfirmBatchDelete(false);
-    setEditingItemId(null);
-    setMarkMenuItemId(null);
+    setEditingEntryKey(null);
+    setMarkMenuEntryKey(null);
     setBatchMarkMenuOpen(false);
-    setMoveModalItems(null);
-    setMoveModalError(null);
+    setCategoryActionModal(null);
+    setModalError(null);
   }, [categoryName, isGlobalSearch]);
 
   useEffect(() => {
-    if (!markMenuItemId) return;
+    if (!markMenuEntryKey) return;
     const handleOutside = (e: MouseEvent) => {
       if (
         markPopoverRef.current &&
         !markPopoverRef.current.contains(e.target as Node)
       ) {
-        setMarkMenuItemId(null);
+        setMarkMenuEntryKey(null);
       }
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
-  }, [markMenuItemId]);
+  }, [markMenuEntryKey]);
 
   useEffect(() => {
     if (!batchMarkMenuOpen) return;
@@ -243,75 +293,162 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
     return () => window.removeEventListener('mousedown', handleOutside);
   }, [batchMarkMenuOpen]);
 
-  const checkedSet = new Set(checkedItemIds);
-  const checkedVisibleItems = items.filter((it) => checkedSet.has(it.id));
-  const allVisibleChecked =
-    items.length > 0 && checkedVisibleItems.length === items.length;
-  const someVisibleChecked = checkedVisibleItems.length > 0;
-  const hasMovableTarget =
-    items.length > 1 &&
-    (someVisibleChecked ||
-      (selectedItemId !== null && items.some((it) => it.id === selectedItemId)));
+  const isEntrySelected = (entry: ItemListEntry): boolean => {
+    if (selectedShortcutId) {
+      return entry.shortcut?.id === selectedShortcutId;
+    }
+    return !entry.shortcut && entry.item.id === selectedItemId;
+  };
 
-  const activeItem =
-    selectedItemId !== null
-      ? items.find((it) => it.id === selectedItemId) ?? null
-      : null;
-  const batchMarkTargets = someVisibleChecked
-    ? checkedVisibleItems
-    : activeItem
-    ? [activeItem]
-    : [];
-  const batchSourceCategories = new Set(
-    batchMarkTargets.map((it) => it.categoryName)
+  const checkedSet = new Set(checkedEntryKeys);
+  const checkedVisibleEntries = entries.filter((entry) =>
+    checkedSet.has(entry.listKey)
   );
-  const batchMoveCategories =
-    batchSourceCategories.size === 1
-      ? categories.filter((c) => !batchSourceCategories.has(c.name))
-      : categories;
+  const allVisibleChecked =
+    entries.length > 0 && checkedVisibleEntries.length === entries.length;
+  const someVisibleChecked = checkedVisibleEntries.length > 0;
+
+  const activeEntry = entries.find((entry) => isEntrySelected(entry)) ?? null;
+  const hasMovableTarget =
+    entries.length > 1 && (someVisibleChecked || activeEntry !== null);
+
+  const actionEntries = someVisibleChecked
+    ? checkedVisibleEntries
+    : activeEntry
+    ? [activeEntry]
+    : [];
+  const validTargetItems = extractUniqueValidItems(actionEntries);
+
+  const shortcutLookupSet = new Set(
+    existingShortcuts.map(
+      (s) => `${s.categoryName}::${s.sourceCategoryName}::${s.sourceFileName}`
+    )
+  );
+
+  const getAvailableCategoriesForEntries = (
+    mode: CategoryActionModalMode,
+    targetEntries: ItemListEntry[]
+  ): CategoryEntry[] => {
+    if (mode === 'move') {
+      const entryCats = new Set(
+        targetEntries.map((e) =>
+          e.shortcut ? e.shortcut.categoryName : e.item.categoryName
+        )
+      );
+      if (entryCats.size === 1) {
+        return categories.filter((c) => !entryCats.has(c.name));
+      }
+      return categories;
+    }
+
+    const validItems = extractUniqueValidItems(targetEntries);
+    if (validItems.length === 0) return [];
+
+    if (mode === 'copy_move') {
+      const itemCats = new Set(validItems.map((it) => it.categoryName));
+      if (itemCats.size === 1) {
+        return categories.filter((c) => !itemCats.has(c.name));
+      }
+      return categories;
+    }
+
+    // shortcut mode
+    return categories.filter((c) =>
+      validItems.some(
+        (it) =>
+          it.categoryName !== c.name &&
+          !shortcutLookupSet.has(
+            `${c.name}::${it.categoryName}::${it.fileName}`
+          )
+      )
+    );
+  };
+
+  const batchMoveCategories = getAvailableCategoriesForEntries(
+    'move',
+    actionEntries
+  );
+  const batchCopyMoveCategories = getAvailableCategoriesForEntries(
+    'copy_move',
+    actionEntries
+  );
+  const batchShortcutCategories = getAvailableCategoriesForEntries(
+    'shortcut',
+    actionEntries
+  );
+
   const canReorder = hasMovableTarget && !isGlobalSearch;
   const commonBatchMark: MarkId | null = (() => {
-    if (batchMarkTargets.length === 0) return null;
-    const first = getItemMark(batchMarkTargets[0]);
+    if (validTargetItems.length === 0) return null;
+    const first = getItemMark(validTargetItems[0]);
     if (!first) return null;
-    return batchMarkTargets.every((it) => getItemMark(it) === first)
+    return validTargetItems.every((it) => getItemMark(it) === first)
       ? first
       : null;
   })();
   const commonBatchMarkStyle = commonBatchMark
     ? resolveMarkStyle(commonBatchMark, settings)
     : null;
-  const anyBatchTargetHasMark = batchMarkTargets.some(
+  const anyBatchTargetHasMark = validTargetItems.some(
     (it) => getItemMark(it) !== null
   );
 
-  const executeMoveToCategory = async (
-    targets: WorkspaceItem[],
+  const handleDuplicateItems = async (targets: WorkspaceItem[]) => {
+    if (duplicating || modalBusy || targets.length === 0) return;
+    setDuplicating(true);
+    try {
+      await onCopyItems(targets);
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
+  const openCategoryActionModal = (
+    mode: CategoryActionModalMode,
+    targetEntries: ItemListEntry[]
+  ) => {
+    setConfirmBatchDelete(false);
+    setBatchMarkMenuOpen(false);
+    setMarkMenuEntryKey(null);
+    setModalError(null);
+    setCategoryActionModal({ mode, entries: targetEntries });
+  };
+
+  const executeCategoryAction = async (
+    modalState: CategoryActionModalState,
     targetCategory: string
   ) => {
-    if (movingToCategory || targets.length === 0) return;
-    setMovingToCategory(true);
-    setMoveModalError(null);
+    if (modalBusy || modalState.entries.length === 0) return;
+    setModalBusy(true);
+    setModalError(null);
     try {
-      await onMoveItemsToCategory(targets, targetCategory);
-      setMoveModalItems(null);
+      if (modalState.mode === 'move') {
+        await onMoveEntriesToCategory(modalState.entries, targetCategory);
+      } else if (modalState.mode === 'copy_move') {
+        const itemsToCopy = extractUniqueValidItems(modalState.entries);
+        await onCopyItemsToCategory(itemsToCopy, targetCategory);
+      } else {
+        const itemsToLink = extractUniqueValidItems(modalState.entries);
+        await onCreateShortcutsInCategory(itemsToLink, targetCategory);
+      }
+      setCategoryActionModal(null);
     } catch (err) {
-      setMoveModalError(
+      setModalError(
         err instanceof Error ? err.message : dict.createFailedError
       );
     } finally {
-      setMovingToCategory(false);
+      setModalBusy(false);
     }
   };
 
   const toggleSelectMode = () => {
     setConfirmBatchDelete(false);
-    setConfirmDeleteId(null);
-    setEditingItemId(null);
-    setMarkMenuItemId(null);
+    setConfirmDeleteKey(null);
+    setEditingEntryKey(null);
+    setMarkMenuEntryKey(null);
     setBatchMarkMenuOpen(false);
-    setMoveModalItems(null);
-    setMoveModalError(null);
+    setCategoryActionModal(null);
+    setModalError(null);
     if (selectMode) {
       setSelectMode(false);
       onClearCheckedItems();
@@ -320,18 +457,21 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
     }
   };
 
-  const startEditingTitle = (item: WorkspaceItem) => {
-    setConfirmDeleteId(null);
-    setEditingItemId(item.id);
-    setEditingTitle(item.title);
+  const startEditingTitle = (entry: ItemListEntry) => {
+    if (entry.isBrokenShortcut) return;
+    setConfirmDeleteKey(null);
+    setEditingEntryKey(entry.listKey);
+    setEditingTitle(entry.item.title);
   };
 
-  const commitTitleEdit = async (item: WorkspaceItem) => {
+  const commitTitleEdit = async (entry: ItemListEntry) => {
     const trimmed = editingTitle.trim();
-    setEditingItemId(null);
-    if (!trimmed || trimmed === item.title) return;
-    await onRenameItemTitle(item, trimmed);
+    setEditingEntryKey(null);
+    if (!trimmed || trimmed === entry.item.title) return;
+    await onRenameItemTitle(entry.item, trimmed);
   };
+
+  const showFooterLabels = width >= 370;
 
   return (
     <section
@@ -396,9 +536,9 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               ? ''
               : dict.unselected}
           </h2>
-          {!(isLoading && items.length === 0) && (
+          {!(isLoading && entries.length === 0) && (
             <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-              ({items.length})
+              ({entries.length})
             </span>
           )}
         </div>
@@ -467,16 +607,16 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
         })}
       </div>
 
-      {/* Row 3: Select Mode / Reorder / Batch Delete Action Bar */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5">
-        <div className="flex min-w-0 items-center gap-1.5">
+      {/* Row 3: Select Mode / Reorder / File Operations / Batch Delete Action Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-strong)] bg-[var(--bg-panel)] px-2">
+        <div className="flex min-w-0 shrink-0 items-center gap-1">
           <button
             type="button"
-            disabled={items.length === 0}
+            disabled={entries.length === 0}
             onClick={toggleSelectMode}
             title={dict.selectModeTitle}
             aria-pressed={selectMode}
-            className={`flex h-6 items-center gap-1 border px-2 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+            className={`flex h-6 items-center gap-1 border px-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
               selectMode
                 ? 'border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] text-[var(--btn-accent-text)]'
                 : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -488,13 +628,13 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
           {selectMode && (
             <button
               type="button"
-              disabled={items.length === 0}
+              disabled={entries.length === 0}
               onClick={() => {
                 setConfirmBatchDelete(false);
                 onToggleCheckAll();
               }}
               title={dict.selectAllTitle}
-              className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <span
                 className={`flex h-3.5 w-3.5 items-center justify-center border transition-colors ${
@@ -511,8 +651,8 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                   <span className="h-1.5 w-1.5 bg-[var(--accent)]" />
                 ) : null}
               </span>
-              <span className="font-mono-tabular text-[11px]">
-                {checkedVisibleItems.length}/{items.length}
+              <span className="font-mono-tabular">
+                {checkedVisibleEntries.length}/{entries.length}
               </span>
             </button>
           )}
@@ -521,12 +661,12 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
         {confirmBatchDelete && someVisibleChecked ? (
           <div className="flex items-center gap-1">
             <span className="mr-0.5 font-mono-tabular text-[10px] text-[var(--text-secondary)]">
-              ({checkedVisibleItems.length})
+              ({checkedVisibleEntries.length})
             </span>
             <button
               type="button"
               onClick={async () => {
-                await onDeleteItems(checkedVisibleItems);
+                await onDeleteEntries(checkedVisibleEntries);
                 setConfirmBatchDelete(false);
               }}
               className="bg-[#DC2626] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#EF4444] whitespace-nowrap"
@@ -542,14 +682,14 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
             <button
               type="button"
               disabled={!canReorder}
               onClick={() => onMoveItems('top')}
               title={dict.moveTopTitle}
               aria-label={dict.moveTopTitle}
-              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
             >
               <ChevronsUp className="h-3 w-3" />
             </button>
@@ -559,7 +699,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               onClick={() => onMoveItems('up')}
               title={dict.moveUpTitle}
               aria-label={dict.moveUpTitle}
-              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
             >
               <ArrowUp className="h-3 w-3" />
             </button>
@@ -569,7 +709,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               onClick={() => onMoveItems('down')}
               title={dict.moveDownTitle}
               aria-label={dict.moveDownTitle}
-              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
             >
               <ArrowDown className="h-3 w-3" />
             </button>
@@ -579,26 +719,26 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               onClick={() => onMoveItems('bottom')}
               title={dict.moveBottomTitle}
               aria-label={dict.moveBottomTitle}
-              className="flex h-6 w-5 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
             >
               <ChevronsDown className="h-3 w-3" />
             </button>
 
-            <span className="mx-0.5 h-4 w-px bg-[var(--border-main)]" />
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-main)]" />
 
-            <div ref={batchMarkPopoverRef} className="relative">
+            <div ref={batchMarkPopoverRef} className="relative shrink-0">
               <button
                 type="button"
-                disabled={batchMarkTargets.length === 0}
+                disabled={validTargetItems.length === 0}
                 onClick={() => {
                   setConfirmBatchDelete(false);
-                  setMarkMenuItemId(null);
+                  setMarkMenuEntryKey(null);
                   setBatchMarkMenuOpen((v) => !v);
                 }}
                 title={dict.batchMarkTitle}
                 aria-label={dict.batchMarkTitle}
                 aria-expanded={batchMarkMenuOpen}
-                className={`flex h-6 w-6 items-center justify-center border transition-colors disabled:opacity-35 ${
+                className={`flex h-6 w-5 items-center justify-center border transition-colors disabled:opacity-35 ${
                   batchMarkMenuOpen || commonBatchMark
                     ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                     : 'border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -607,15 +747,15 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                 {commonBatchMark && commonBatchMarkStyle ? (
                   <MarkIcon
                     id={commonBatchMark}
-                    className="h-3.5 w-3.5"
+                    className="h-3 w-3"
                     color={commonBatchMarkStyle.color}
                   />
                 ) : (
-                  <Bookmark className="h-3.5 w-3.5" />
+                  <Bookmark className="h-3 w-3" />
                 )}
               </button>
 
-              {batchMarkMenuOpen && batchMarkTargets.length > 0 && (
+              {batchMarkMenuOpen && validTargetItems.length > 0 && (
                 <div className="absolute right-0 top-full z-50 mt-1 w-52 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg">
                   <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
                     <span className="truncate">
@@ -625,7 +765,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                         : dict.markNone}
                     </span>
                     <span className="shrink-0 font-mono-tabular text-[var(--text-muted)]">
-                      {batchMarkTargets.length}
+                      {validTargetItems.length}
                       {dict.batchMarkCountSuffix}
                     </span>
                   </div>
@@ -642,7 +782,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                           aria-label={label}
                           onClick={() => {
                             onSetItemsMark(
-                              batchMarkTargets,
+                              validTargetItems,
                               selected ? null : def.id
                             );
                             setBatchMarkMenuOpen(false);
@@ -666,7 +806,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                     type="button"
                     disabled={!anyBatchTargetHasMark}
                     onClick={() => {
-                      onSetItemsMark(batchMarkTargets, null);
+                      onSetItemsMark(validTargetItems, null);
                       setBatchMarkMenuOpen(false);
                     }}
                     className="mt-1.5 flex w-full items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] py-1 text-[10px] font-medium text-[#DC2626] hover:border-[#DC2626] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
@@ -678,46 +818,87 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               )}
             </div>
 
-            <div className="relative">
-              <button
-                type="button"
-                disabled={
-                  batchMarkTargets.length === 0 ||
-                  batchMoveCategories.length === 0 ||
-                  movingToCategory
-                }
-                onClick={() => {
-                  setConfirmBatchDelete(false);
-                  setBatchMarkMenuOpen(false);
-                  setMarkMenuItemId(null);
-                  setMoveModalError(null);
-                  setMoveModalItems(batchMarkTargets);
-                }}
-                title={
-                  batchMoveCategories.length === 0
-                    ? dict.noOtherCategories
-                    : dict.moveToCategoryTitle
-                }
-                aria-label={dict.moveToCategoryTitle}
-                className="flex h-6 w-6 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35"
-              >
-                <FolderInput className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={validTargetItems.length === 0 || duplicating || modalBusy}
+              onClick={() => void handleDuplicateItems(validTargetItems)}
+              title={dict.copySelectedTitle}
+              aria-label={dict.copySelectedTitle}
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35"
+            >
+              <Copy className="h-3 w-3" />
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                validTargetItems.length === 0 ||
+                batchCopyMoveCategories.length === 0 ||
+                modalBusy
+              }
+              onClick={() => openCategoryActionModal('copy_move', actionEntries)}
+              title={
+                batchCopyMoveCategories.length === 0
+                  ? dict.noOtherCategories
+                  : dict.copyToCategoryTitle
+              }
+              aria-label={dict.copyToCategoryTitle}
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35"
+            >
+              <CopyPlus className="h-3 w-3" />
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                actionEntries.length === 0 ||
+                batchMoveCategories.length === 0 ||
+                modalBusy
+              }
+              onClick={() => openCategoryActionModal('move', actionEntries)}
+              title={
+                batchMoveCategories.length === 0
+                  ? dict.noOtherCategories
+                  : dict.moveToCategoryTitle
+              }
+              aria-label={dict.moveToCategoryTitle}
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35"
+            >
+              <FolderInput className="h-3 w-3" />
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                validTargetItems.length === 0 ||
+                batchShortcutCategories.length === 0 ||
+                modalBusy
+              }
+              onClick={() => openCategoryActionModal('shortcut', actionEntries)}
+              title={
+                batchShortcutCategories.length === 0
+                  ? dict.noShortcutTargetCategories
+                  : dict.createShortcutTitle
+              }
+              aria-label={dict.createShortcutTitle}
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-35"
+            >
+              <FileSymlink className="h-3 w-3" />
+            </button>
 
             <button
               type="button"
               disabled={!someVisibleChecked}
               onClick={() => {
                 setBatchMarkMenuOpen(false);
-                setMoveModalItems(null);
+                setCategoryActionModal(null);
                 setConfirmBatchDelete(true);
               }}
               title={dict.deleteSelectedTitle}
               aria-label={dict.deleteSelectedTitle}
-              className="flex h-6 w-6 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:border-[#DC2626] hover:text-[#DC2626] disabled:opacity-35"
+              className="flex h-6 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:border-[#DC2626] hover:text-[#DC2626] disabled:opacity-35"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3 w-3" />
             </button>
           </div>
         )}
@@ -735,7 +916,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
         }}
         className="flex-1 min-h-0 overflow-y-scroll bg-[var(--bg-panel)] p-1.5 [scrollbar-gutter:stable] [overflow-anchor:none]"
       >
-        {isLoading && items.length === 0 ? (
+        {isLoading && entries.length === 0 ? (
           <div className="h-full w-full" aria-busy="true" />
         ) : !categoryName && !isGlobalSearch ? (
           <div className="px-4 py-12 text-center">
@@ -743,7 +924,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
               {dict.selectCategoryPrompt}
             </p>
           </div>
-        ) : items.length === 0 ? (
+        ) : entries.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
             <p className="mb-3 text-xs leading-relaxed text-[var(--text-muted)]">
               {trimmedSearchQuery || statusFilter !== 'すべて'
@@ -763,19 +944,36 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
           </div>
         ) : (
           <div className="space-y-1.5">
-            {items.map((item, idx) => {
-              const isSelected = item.id === selectedItemId;
-              const isChecked = checkedSet.has(item.id);
-              const isConfirming = confirmDeleteId === item.id;
-              const isEditing = editingItemId === item.id;
-              const itemMark = getItemMark(item);
+            {entries.map((entry, idx) => {
+              const { item, shortcut } = entry;
+              const isShortcut = Boolean(shortcut);
+              const isBroken = Boolean(entry.isBrokenShortcut);
+              const isSelected = isEntrySelected(entry);
+              const isChecked = checkedSet.has(entry.listKey);
+              const isConfirming = confirmDeleteKey === entry.listKey;
+              const isEditing = editingEntryKey === entry.listKey;
+              const itemMark = isBroken ? null : getItemMark(item);
               const markStyle = itemMark
                 ? resolveMarkStyle(itemMark, settings)
                 : null;
-              const isMarkMenuOpen = markMenuItemId === item.id;
-              const openUpward = items.length > 3 && idx >= items.length - 2;
-              const cardOtherCategories = categories.filter(
+              const isMarkMenuOpen = markMenuEntryKey === entry.listKey;
+              const openUpward = entries.length > 3 && idx >= entries.length - 2;
+
+              const currentEntryCat = shortcut
+                ? shortcut.categoryName
+                : item.categoryName;
+              const moveOtherCategories = categories.filter(
+                (c) => c.name !== currentEntryCat
+              );
+              const copyMoveOtherCategories = categories.filter(
                 (c) => c.name !== item.categoryName
+              );
+              const shortcutTargetCategories = categories.filter(
+                (c) =>
+                  c.name !== item.categoryName &&
+                  !shortcutLookupSet.has(
+                    `${c.name}::${item.categoryName}::${item.fileName}`
+                  )
               );
 
               const isCategoryGroupMatch =
@@ -785,14 +983,18 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
 
               return (
                 <div
-                  key={item.id}
+                  key={entry.listKey}
                   role="button"
                   tabIndex={0}
                   data-cat-group-match={isCategoryGroupMatch ? 'true' : undefined}
                   onClick={(e) => {
                     if (selectMode) {
                       setConfirmBatchDelete(false);
-                      onToggleCheckItem(item.id, e.shiftKey);
+                      onToggleCheckItem(entry.listKey, e.shiftKey);
+                    } else if (shortcut) {
+                      if (!isBroken) {
+                        onSelectShortcut(shortcut, item);
+                      }
                     } else {
                       onSelectItem(item);
                     }
@@ -803,7 +1005,11 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                       e.preventDefault();
                       if (selectMode) {
                         setConfirmBatchDelete(false);
-                        onToggleCheckItem(item.id, e.shiftKey);
+                        onToggleCheckItem(entry.listKey, e.shiftKey);
+                      } else if (shortcut) {
+                        if (!isBroken) {
+                          onSelectShortcut(shortcut, item);
+                        }
                       } else {
                         onSelectItem(item);
                       }
@@ -827,7 +1033,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-main)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  {/* Global Search Category Label (highlights all hits in selected category, distinct from active-open badge) */}
+                  {/* Global Search Category Label */}
                   {isGlobalSearch && (
                     <div
                       className={`mb-1 flex items-center justify-between gap-2 pl-5.5 text-[11px] ${
@@ -859,7 +1065,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                     </div>
                   )}
 
-                  {/* Card Top Row: File Icon (or Checkbox in Select Mode) + Title + Actions */}
+                  {/* Card Top Row: File/Symlink Icon (or Checkbox in Select Mode) + Title + Mark/Rename/Delete */}
                   <div className="mb-1 flex items-center gap-2">
                     {selectMode ? (
                       <span
@@ -872,6 +1078,16 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                       >
                         <Check className="h-2.5 w-2.5 stroke-[3]" />
                       </span>
+                    ) : isShortcut ? (
+                      <FileSymlink
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          isBroken
+                            ? 'text-[#DC2626]'
+                            : isSelected
+                            ? 'text-[var(--accent)]'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      />
                     ) : (
                       <FileText
                         className={`h-3.5 w-3.5 shrink-0 ${
@@ -895,10 +1111,10 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              void commitTitleEdit(item);
+                              void commitTitleEdit(entry);
                             } else if (e.key === 'Escape') {
                               e.preventDefault();
-                              setEditingItemId(null);
+                              setEditingEntryKey(null);
                             }
                           }}
                           style={{ fontSize: `${itemTitleFontSize}px` }}
@@ -906,7 +1122,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                         />
                         <button
                           type="button"
-                          onClick={() => void commitTitleEdit(item)}
+                          onClick={() => void commitTitleEdit(entry)}
                           title={dict.saveTitleTitle}
                           className="flex h-5 w-5 shrink-0 items-center justify-center bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
                         >
@@ -914,7 +1130,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingItemId(null)}
+                          onClick={() => setEditingEntryKey(null)}
                           title={dict.cancelEditTitle}
                           className="flex h-5 w-5 shrink-0 items-center justify-center border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
@@ -937,13 +1153,17 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                         )}
                         <h3
                           onDoubleClick={(e) => {
-                            if (selectMode) return;
+                            if (selectMode || isBroken) return;
                             e.stopPropagation();
-                            startEditingTitle(item);
+                            startEditingTitle(entry);
                           }}
                           title={item.title}
                           style={{ fontSize: `${itemTitleFontSize}px` }}
-                          className="min-w-0 flex-1 truncate font-semibold text-[var(--text-primary)]"
+                          className={`min-w-0 flex-1 truncate font-semibold ${
+                            isBroken
+                              ? 'text-[var(--text-muted)] line-through'
+                              : 'text-[var(--text-primary)]'
+                          }`}
                         >
                           {renderHighlightedText(item.title, searchQuery, false)}
                         </h3>
@@ -957,8 +1177,8 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  await onDeleteItems([item]);
-                                  setConfirmDeleteId(null);
+                                  await onDeleteEntries([entry]);
+                                  setConfirmDeleteKey(null);
                                 }}
                                 className="bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#EF4444] whitespace-nowrap"
                               >
@@ -966,7 +1186,7 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteId(null)}
+                                onClick={() => setConfirmDeleteKey(null)}
                                 className="border border-[var(--border-main)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
                               >
                                 {dict.cancelBtn}
@@ -981,156 +1201,285 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
                               }`}
                               onClick={(e) => e.stopPropagation()}
                             >
+                              {!isBroken && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMarkMenuEntryKey((prev) =>
+                                      prev === entry.listKey
+                                        ? null
+                                        : entry.listKey
+                                    );
+                                  }}
+                                  title={dict.markSetTitle}
+                                  aria-label={dict.markSetTitle}
+                                  className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                >
+                                  {itemMark && markStyle ? (
+                                    <MarkIcon
+                                      id={itemMark}
+                                      className="h-3 w-3"
+                                      color={markStyle.color}
+                                    />
+                                  ) : (
+                                    <Bookmark className="h-3 w-3" />
+                                  )}
+                                </button>
+                              )}
+                              {!isBroken && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEditingTitle(entry)}
+                                  title={dict.editTitleTitle}
+                                  aria-label={dict.editTitleTitle}
+                                  className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setMarkMenuItemId((prev) =>
-                                    prev === item.id ? null : item.id
-                                  );
-                                }}
-                                title={dict.markSetTitle}
-                                aria-label={dict.markSetTitle}
-                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              >
-                                {itemMark && markStyle ? (
-                                  <MarkIcon
-                                    id={itemMark}
-                                    className="h-3 w-3"
-                                    color={markStyle.color}
-                                  />
-                                ) : (
-                                  <Bookmark className="h-3 w-3" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={
-                                  cardOtherCategories.length === 0 ||
-                                  movingToCategory
-                                }
-                                onClick={() => {
-                                  setMarkMenuItemId(null);
-                                  setMoveModalError(null);
-                                  setMoveModalItems([item]);
+                                  setEditingEntryKey(null);
+                                  setMarkMenuEntryKey(null);
+                                  setConfirmDeleteKey(entry.listKey);
                                 }}
                                 title={
-                                  cardOtherCategories.length === 0
-                                    ? dict.noOtherCategories
-                                    : dict.moveToCategoryTitle
+                                  isShortcut
+                                    ? dict.deleteShortcutTitle
+                                    : dict.deleteFileTitle
                                 }
-                                aria-label={dict.moveToCategoryTitle}
-                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35"
-                              >
-                                <FolderInput className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => startEditingTitle(item)}
-                                title={dict.editTitleTitle}
-                                aria-label={dict.editTitleTitle}
-                                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingItemId(null);
-                                  setMarkMenuItemId(null);
-                                  setConfirmDeleteId(item.id);
-                                }}
-                                title={dict.deleteFileTitle}
-                                aria-label={dict.deleteFileTitle}
+                                aria-label={
+                                  isShortcut
+                                    ? dict.deleteShortcutTitle
+                                    : dict.deleteFileTitle
+                                }
                                 className="p-0.5 text-[var(--text-muted)] hover:text-[#DC2626]"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
 
-                            {isMarkMenuOpen && (
-                              <div
-                                ref={markPopoverRef}
-                                className={`absolute right-0 z-50 w-48 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg ${
-                                  openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
-                                }`}
-                              >
-                                <div className="mb-1.5 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
-                                  {dict.markCurrentPrefix}:{' '}
-                                  {itemMark
-                                    ? getMarkLabel(itemMark, settings.lang)
-                                    : dict.markNone}
-                                </div>
-                                <div className="grid grid-cols-4 gap-1">
-                                  {MARK_DEFINITIONS.map((def) => {
-                                    const style = resolveMarkStyle(def.id, settings);
-                                    const label = getMarkLabel(def.id, settings.lang);
-                                    const selected = itemMark === def.id;
-                                    return (
-                                      <button
-                                        key={def.id}
-                                        type="button"
-                                        title={label}
-                                        aria-label={label}
-                                        onClick={() => {
-                                          onSetItemMark(
-                                            item,
-                                            selected ? null : def.id
-                                          );
-                                          setMarkMenuItemId(null);
-                                        }}
-                                        className={`flex h-8 items-center justify-center transition-colors ${
-                                          selected
-                                            ? 'border-2 border-[var(--text-primary)] bg-[var(--bg-elevated)]'
-                                            : 'border border-[var(--border-main)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
-                                        }`}
-                                      >
-                                        <MarkIcon
-                                          id={def.id}
-                                          className="h-3.5 w-3.5"
-                                          color={style.color}
-                                        />
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={!itemMark}
-                                  onClick={() => {
-                                    onSetItemMark(item, null);
-                                    setMarkMenuItemId(null);
-                                  }}
-                                  className="mt-1.5 flex w-full items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] py-1 text-[10px] font-medium text-[#DC2626] hover:border-[#DC2626] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+                              {isMarkMenuOpen && !isBroken && (
+                                <div
+                                  ref={markPopoverRef}
+                                  className={`absolute right-0 z-50 w-48 border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2 shadow-lg ${
+                                    openUpward
+                                      ? 'bottom-full mb-1'
+                                      : 'top-full mt-1'
+                                  }`}
                                 >
-                                  <X className="h-3 w-3" />
-                                  <span>{dict.markClear}</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                                  <div className="mb-1.5 border-b border-[var(--border-main)] pb-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                                    {dict.markCurrentPrefix}:{' '}
+                                    {itemMark
+                                      ? getMarkLabel(itemMark, settings.lang)
+                                      : dict.markNone}
+                                  </div>
+                                  <div className="grid grid-cols-4 gap-1">
+                                    {MARK_DEFINITIONS.map((def) => {
+                                      const style = resolveMarkStyle(
+                                        def.id,
+                                        settings
+                                      );
+                                      const label = getMarkLabel(
+                                        def.id,
+                                        settings.lang
+                                      );
+                                      const selected = itemMark === def.id;
+                                      return (
+                                        <button
+                                          key={def.id}
+                                          type="button"
+                                          title={label}
+                                          aria-label={label}
+                                          onClick={() => {
+                                            onSetItemMark(
+                                              item,
+                                              selected ? null : def.id
+                                            );
+                                            setMarkMenuEntryKey(null);
+                                          }}
+                                          className={`flex h-8 items-center justify-center transition-colors ${
+                                            selected
+                                              ? 'border-2 border-[var(--text-primary)] bg-[var(--bg-elevated)]'
+                                              : 'border border-[var(--border-main)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
+                                          }`}
+                                        >
+                                          <MarkIcon
+                                            id={def.id}
+                                            className="h-3.5 w-3.5"
+                                            color={style.color}
+                                          />
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={!itemMark}
+                                    onClick={() => {
+                                      onSetItemMark(item, null);
+                                      setMarkMenuEntryKey(null);
+                                    }}
+                                    className="mt-1.5 flex w-full items-center justify-center gap-1 border border-[var(--border-main)] bg-[var(--bg-surface)] py-1 text-[10px] font-medium text-[#DC2626] hover:border-[#DC2626] hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+                                  >
+                                    <X className="h-3 w-3" />
+                                    <span>{dict.markClear}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ))}
                       </>
                     )}
                   </div>
 
-                  {/* Metadata Row: Status + Preserved Timestamp + Extension */}
-                  <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                    <span className={`font-semibold ${getStatusTextClass(item.status)}`}>
-                      {dict.statusMap[item.status]}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatDateTime(item.updatedAt)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>.{item.extension}</span>
+                  {/* Row 2: Metadata / Shortcut Badge + File Operations */}
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pl-5.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      {shortcut && (
+                        <>
+                          <span className="border border-[var(--border-strong)] bg-[var(--bg-panel)] px-1 py-0 text-[9px] font-semibold tracking-wider text-[var(--text-secondary)]">
+                            {dict.shortcutBadge}
+                          </span>
+                          <span
+                            title={formatCategoryBreadcrumb(
+                              shortcut.sourceCategoryName
+                            )}
+                            className="max-w-[115px] truncate text-[10px] text-[var(--text-muted)]"
+                          >
+                            ← {getCategoryLeafName(shortcut.sourceCategoryName)}
+                          </span>
+                        </>
+                      )}
+                      {isBroken ? (
+                        <span className="text-[10px] font-medium text-[#DC2626]">
+                          {dict.shortcutBrokenTitle}
+                        </span>
+                      ) : (
+                        <>
+                          <span
+                            className={`font-semibold ${getStatusTextClass(item.status)}`}
+                          >
+                            {dict.statusMap[item.status]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatDateTime(item.updatedAt)}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>.{item.extension}</span>
+                        </>
+                      )}
+                    </div>
+
+                    {!selectMode && !isConfirming && (
+                      <div
+                        className={`flex shrink-0 items-center gap-1 transition-opacity ${
+                          isSelected
+                            ? 'opacity-100'
+                            : 'opacity-45 group-hover:opacity-100'
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {shortcut && !isBroken && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToShortcutSource(shortcut)}
+                            title={dict.jumpToShortcutSourceTitle}
+                            aria-label={dict.jumpToShortcutSourceTitle}
+                            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        )}
+                        {!isBroken && (
+                          <button
+                            type="button"
+                            disabled={duplicating || modalBusy}
+                            onClick={() => void handleDuplicateItems([item])}
+                            title={dict.copyItemTitle}
+                            aria-label={dict.copyItemTitle}
+                            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        )}
+                        {!isBroken && (
+                          <button
+                            type="button"
+                            disabled={
+                              copyMoveOtherCategories.length === 0 || modalBusy
+                            }
+                            onClick={() =>
+                              openCategoryActionModal('copy_move', [entry])
+                            }
+                            title={
+                              copyMoveOtherCategories.length === 0
+                                ? dict.noOtherCategories
+                                : dict.copyToCategoryTitle
+                            }
+                            aria-label={dict.copyToCategoryTitle}
+                            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                          >
+                            <CopyPlus className="h-3 w-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={
+                            moveOtherCategories.length === 0 || modalBusy
+                          }
+                          onClick={() => openCategoryActionModal('move', [entry])}
+                          title={
+                            moveOtherCategories.length === 0
+                              ? dict.noOtherCategories
+                              : dict.moveToCategoryTitle
+                          }
+                          aria-label={dict.moveToCategoryTitle}
+                          className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                        >
+                          <FolderInput className="h-3 w-3" />
+                        </button>
+                        {!isBroken && (
+                          <button
+                            type="button"
+                            disabled={
+                              shortcutTargetCategories.length === 0 || modalBusy
+                            }
+                            onClick={() =>
+                              openCategoryActionModal('shortcut', [entry])
+                            }
+                            title={
+                              shortcutTargetCategories.length === 0
+                                ? dict.noShortcutTargetCategories
+                                : dict.createShortcutTitle
+                            }
+                            aria-label={dict.createShortcutTitle}
+                            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                          >
+                            <FileSymlink className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Preview Row */}
-                  <p className="line-clamp-2 pl-5.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                    {renderHighlightedText(
-                      buildSearchSnippet(item, searchQuery),
-                      searchQuery,
-                      false
-                    )}
-                  </p>
+                  {isBroken ? (
+                    <p className="line-clamp-2 pl-5.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      {dict.shortcutBrokenDesc} (
+                      {shortcut
+                        ? `${formatCategoryBreadcrumb(shortcut.sourceCategoryName)} / ${shortcut.sourceFileName}`
+                        : ''}
+                      )
+                    </p>
+                  ) : (
+                    <p className="line-clamp-2 pl-5.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {renderHighlightedText(
+                        buildSearchSnippet(item, searchQuery),
+                        searchQuery,
+                        false
+                      )}
+                    </p>
+                  )}
                 </div>
               );
             })}
@@ -1139,83 +1488,211 @@ export const ItemListPane: React.FC<ItemListPaneProps> = ({
       </div>
 
       {/* Contextual Multi-Select Action Footer */}
-      {selectMode && items.length > 0 && (
-        <div className="relative flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2">
-          <span className="font-mono-tabular text-[11px] font-semibold text-[var(--text-secondary)]">
-            {checkedVisibleItems.length}
+      {selectMode && entries.length > 0 && (
+        <div className="relative flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2">
+          <span className="truncate font-mono-tabular text-[11px] font-semibold text-[var(--text-secondary)]">
+            {checkedVisibleEntries.length}
             {dict.selectedCountSuffix}
           </span>
 
-          <div className="relative flex items-center gap-1.5">
+          <div className="relative flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={
+                validTargetItems.length === 0 || duplicating || modalBusy
+              }
+              onClick={() => void handleDuplicateItems(validTargetItems)}
+              title={dict.copySelectedTitle}
+              aria-label={dict.copySelectedTitle}
+              className="flex h-7 items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-panel)] px-2 font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35 whitespace-nowrap"
+            >
+              <Copy className="h-3.5 w-3.5 shrink-0" />
+              {showFooterLabels && <span>{dict.copySelectedBtn}</span>}
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                validTargetItems.length === 0 ||
+                batchCopyMoveCategories.length === 0 ||
+                modalBusy
+              }
+              onClick={() =>
+                openCategoryActionModal('copy_move', checkedVisibleEntries)
+              }
+              title={
+                batchCopyMoveCategories.length === 0
+                  ? dict.noOtherCategories
+                  : dict.copyToCategoryTitle
+              }
+              aria-label={dict.copyToCategoryTitle}
+              className="flex h-7 items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-panel)] px-2 font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35 whitespace-nowrap"
+            >
+              <CopyPlus className="h-3.5 w-3.5 shrink-0" />
+              {showFooterLabels && <span>{dict.copyToCategoryBtn}</span>}
+            </button>
+
             <button
               type="button"
               disabled={
                 !someVisibleChecked ||
                 batchMoveCategories.length === 0 ||
-                movingToCategory
+                modalBusy
               }
-              onClick={() => {
-                setBatchMarkMenuOpen(false);
-                setMoveModalError(null);
-                setMoveModalItems(checkedVisibleItems);
-              }}
+              onClick={() =>
+                openCategoryActionModal('move', checkedVisibleEntries)
+              }
               title={
                 batchMoveCategories.length === 0
                   ? dict.noOtherCategories
                   : dict.moveToCategoryTitle
               }
-              className="flex h-7 items-center gap-1.5 border border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] px-2.5 font-mono-tabular text-[11px] font-semibold text-[var(--btn-accent-text)] transition-colors hover:bg-[var(--btn-accent-hover)] disabled:opacity-35 whitespace-nowrap"
+              aria-label={dict.moveToCategoryTitle}
+              className="flex h-7 items-center gap-1 border border-[var(--btn-accent-bg)] bg-[var(--btn-accent-bg)] px-2 font-mono-tabular text-[11px] font-semibold text-[var(--btn-accent-text)] transition-colors hover:bg-[var(--btn-accent-hover)] disabled:opacity-35 whitespace-nowrap"
             >
               <FolderInput className="h-3.5 w-3.5 shrink-0" />
               <span>{dict.moveToCategoryBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                validTargetItems.length === 0 ||
+                batchShortcutCategories.length === 0 ||
+                modalBusy
+              }
+              onClick={() =>
+                openCategoryActionModal('shortcut', checkedVisibleEntries)
+              }
+              title={
+                batchShortcutCategories.length === 0
+                  ? dict.noShortcutTargetCategories
+                  : dict.createShortcutTitle
+              }
+              aria-label={dict.createShortcutTitle}
+              className="flex h-7 items-center gap-1 border border-[var(--border-main)] bg-[var(--bg-panel)] px-2 font-mono-tabular text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:opacity-35 whitespace-nowrap"
+            >
+              <FileSymlink className="h-3.5 w-3.5 shrink-0" />
+              {showFooterLabels && <span>{dict.createShortcutBtn}</span>}
             </button>
           </div>
         </div>
       )}
 
-      {(() => {
-        const activeMoveItems = moveModalItems ?? [];
-        const modalSourceCategories = new Set(
-          activeMoveItems.map((it) => it.categoryName)
+      {categoryActionModal && categoryActionModal.entries.length > 0 && (() => {
+        const { mode, entries: targetEntries } = categoryActionModal;
+        const targetItems = extractUniqueValidItems(targetEntries);
+        const allShortcutsOnly =
+          mode === 'move' && targetEntries.every((e) => Boolean(e.shortcut));
+
+        const summarySource =
+          mode === 'move'
+            ? targetEntries.map((e) => e.item.title || e.item.fileName)
+            : targetItems.map((it) => it.title || it.fileName);
+        const summary =
+          summarySource.length === 1
+            ? summarySource[0]
+            : summarySource.join(', ');
+        const sourceCount =
+          mode === 'move' ? targetEntries.length : targetItems.length;
+
+        const title =
+          mode === 'copy_move'
+            ? dict.copyItemModalTitle
+            : mode === 'shortcut'
+            ? dict.shortcutModalTitle
+            : allShortcutsOnly
+            ? dict.moveShortcutModalTitle
+            : dict.moveItemModalTitle;
+
+        const targetLabel =
+          mode === 'copy_move'
+            ? dict.copyTargetCategoryLabel
+            : mode === 'shortcut'
+            ? dict.shortcutTargetCategoryLabel
+            : dict.moveTargetCategoryLabel;
+
+        const confirmLabel =
+          mode === 'copy_move'
+            ? dict.copyConfirmBtn
+            : mode === 'shortcut'
+            ? dict.shortcutConfirmBtn
+            : dict.moveConfirmBtn;
+
+        const confirmBusyLabel =
+          mode === 'copy_move'
+            ? dict.copyingConfirmBtn
+            : mode === 'shortcut'
+            ? dict.creatingShortcutConfirmBtn
+            : dict.movingConfirmBtn;
+
+        const modalSourceCats = new Set(
+          mode === 'move'
+            ? targetEntries.map((e) =>
+                e.shortcut ? e.shortcut.categoryName : e.item.categoryName
+              )
+            : targetItems.map((it) => it.categoryName)
         );
         const singleSourceCat =
-          modalSourceCategories.size === 1
-            ? activeMoveItems[0]?.categoryName ?? null
+          modalSourceCats.size === 1
+            ? Array.from(modalSourceCats)[0]
             : null;
-        const summary =
-          activeMoveItems.length === 1
-            ? activeMoveItems[0].title || activeMoveItems[0].fileName
-            : activeMoveItems
-                .map((it) => it.title || it.fileName)
-                .join(', ');
+
+        const getModalRowMeta = (cat: CategoryEntry): CategoryMoveRowMeta => {
+          if (mode === 'move' || mode === 'copy_move') {
+            const isCurrent = singleSourceCat === cat.name;
+            return {
+              disabled: isCurrent,
+              isCurrent,
+              showItemCount: true,
+            };
+          }
+
+          // shortcut mode: disable if every target item is already in cat.name OR already has a shortcut in cat.name
+          const allAreOrigin = targetItems.every(
+            (it) => it.categoryName === cat.name
+          );
+          const allAlreadyLinked =
+            !allAreOrigin &&
+            targetItems.every(
+              (it) =>
+                it.categoryName === cat.name ||
+                shortcutLookupSet.has(
+                  `${cat.name}::${it.categoryName}::${it.fileName}`
+                )
+            );
+          return {
+            disabled: allAreOrigin || allAlreadyLinked,
+            isCurrent: allAreOrigin,
+            customBadge: allAlreadyLinked
+              ? dict.shortcutAlreadyExistsBadge
+              : undefined,
+            showItemCount: true,
+          };
+        };
 
         return (
           <CategoryMoveModal
-            open={activeMoveItems.length > 0}
-            title={dict.moveItemModalTitle}
+            open={true}
+            title={title}
             sourceLabel={dict.moveCategorySourceLabel}
-            sourceCount={activeMoveItems.length}
+            sourceCount={sourceCount}
             sourceSummary={summary}
-            targetLabel={dict.moveTargetCategoryLabel}
+            targetLabel={targetLabel}
+            confirmLabel={confirmLabel}
+            confirmBusyLabel={confirmBusyLabel}
             categories={categories}
-            busy={movingToCategory}
-            error={moveModalError}
+            busy={modalBusy}
+            error={modalError}
             dict={dict}
-            getRowMeta={(cat) => {
-              const isCurrent = singleSourceCat === cat.name;
-              return {
-                disabled: isCurrent,
-                isCurrent,
-                showItemCount: true,
-              };
-            }}
+            getRowMeta={getModalRowMeta}
             onSelectCategory={(catName) =>
-              void executeMoveToCategory(activeMoveItems, catName)
+              void executeCategoryAction(categoryActionModal, catName)
             }
             onClose={() => {
-              if (!movingToCategory) {
-                setMoveModalItems(null);
-                setMoveModalError(null);
+              if (!modalBusy) {
+                setCategoryActionModal(null);
+                setModalError(null);
               }
             }}
           />
